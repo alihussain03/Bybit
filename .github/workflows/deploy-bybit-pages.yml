@@ -1,0 +1,76 @@
+name: Test and deploy Bybit scanner
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and package scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Locate scanner
+        id: scanner
+        shell: bash
+        run: |
+          if [[ -f dist/bybit-app.mjs && -f package.json ]]; then
+            echo "directory=." >> "$GITHUB_OUTPUT"
+          elif [[ -f Bybit/dist/bybit-app.mjs && -f Bybit/package.json ]]; then
+            echo "directory=Bybit" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Expected the scanner at the repository root or in Bybit/. Commit the dist/ assets as well."
+            exit 1
+          fi
+
+      # All tests use Node.js built-ins and fixtures; npm install is unnecessary.
+      - name: Run scanner tests
+        working-directory: ${{ steps.scanner.outputs.directory }}
+        run: npm test
+
+      - name: Check Pages entry point
+        working-directory: ${{ steps.scanner.outputs.directory }}
+        shell: bash
+        run: test -s dist/index.html
+
+      - name: Upload website
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ steps.scanner.outputs.directory }}/dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: bybit-github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4

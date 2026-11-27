@@ -1,0 +1,16 @@
+{
+  "name": "bybit-scanner-local",
+  "version": "3.6.1",
+  "private": true,
+  "type": "module",
+  "description": "Local Bybit USDT spot discovery with recent activity, spread and optional indicator filters",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs --open",
+    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-performance-tests.mjs",
+    "test:browser": "python bybit-browser-tests.py",
+    "test:bybit-browser": "python bybit-browser-tests.py"
+  }
+}

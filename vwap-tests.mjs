@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import {dailyVWAP, sessionStart, loadDailyVWAP} from './dist/vwap.mjs';
+import {INTERVALS, matches} from './dist/core.mjs';
+const start = Date.parse('2026-11-14T00:00:00Z');
+const makeCandle = (i, interval=3600000) => ({openTime:start+i*interval, closeTime:start+(i+1)*interval-1, high:102,low:98,close:100,volume:i%7+1});
+const context={timeframe:'1h',asOf:start+3.5*3600000};
+const bars=[{...makeCandle(0),volume:1},{...makeCandle(1),high:114,low:108,close:108,volume:2},{...makeCandle(2),high:124,low:116,close:120,volume:1}];
+const result=dailyVWAP(bars,context);
+assert.equal(result.vwap,110); assert.equal(result.vwapCandles,3); assert.equal(result.vwapSessionStart,start);
+assert.ok(Math.abs(result.vwapDistance-100/11)<1e-10);
+assert.equal(dailyVWAP([...bars,makeCandle(3)],context).vwap,110, 'Unclosed candle excluded');
+assert.equal(dailyVWAP([...bars,bars[1]],context).vwap,110, 'Duplicate candles not double-counted');
+assert.throws(()=>dailyVWAP(bars.slice(1),context), /incomplete session/);
+assert.throws(()=>dailyVWAP([bars[0],bars[2]],context), /incomplete session/);
+assert.throws(()=>dailyVWAP(bars.map(c=>({...c,volume:0})),context), /zero session volume/);
+assert.throws(()=>dailyVWAP(bars.map(c=>({...c,volume:NaN})),context), /invalid price or base-volume/);
+assert.equal(sessionStart(start+5*60000,'1h'),start-86400000, 'Midnight uses prior completed session');
+assert.equal(sessionStart(start+3600000,'1h'),start);
+assert.throws(()=>sessionStart(start,'1d'),/intraday/);
+assert.throws(()=>sessionStart(start,'1w'),/intraday/);
+const row={macd:.1,price:100,rsi:50,volume:100,vwapDistance:.5};
+const filter={low:0,high:.5,rsiLow:30,rsiHigh:70,minVolume:0,macdMode:'raw',vwapEnabled:true,vwapTolerance:.5,vwapSide:'both'};
+assert.equal(matches(row,filter),true);
+assert.equal(matches({...row,vwapDistance:-.5},filter),true);
+assert.equal(matches({...row,vwapDistance:.500001},filter),false);
+assert.equal(matches({...row,vwapDistance:undefined},filter),false);
+assert.equal(matches({...row,vwapDistance:undefined},{...filter,vwapEnabled:false}),true);
+assert.equal(matches(row,{...filter,vwapSide:'below'}),false);
+assert.equal(matches({...row,vwapDistance:-.3},{...filter,vwapSide:'above'}),false);
+assert.equal(matches({...row,vwapDistance:0},{...filter,vwapTolerance:0,vwapSide:'above'}),true);
+assert.equal(matches({...row,rsi:71},filter),false,'VWAP does not replace RSI');
+assert.equal(matches({...row,macd:.5},filter),false,'VWAP does not replace MACD');
+// Exercise real pagination and normalization with more than 300 one-minute bars.
+const minuteBars=Array.from({length:650},(_,i)=>makeCandle(i,60000));
+{
+  const ctx={timeframe:'1m',asOf:start+650*60000+10000};
+  let calls=0;
+  const mock=async(path)=>{
+    calls++;
+    const u=new URL(path,'https://test.local');
+    const cutoff=Number(u.searchParams.get('end'));
+    assert.equal(u.pathname,'/v5/market/kline'); assert.equal(u.searchParams.get('category'),'spot'); assert.equal(u.searchParams.get('interval'),'1');
+    const limit=Number(u.searchParams.get('limit'));
+    const chosen=minuteBars.filter(c=>c.openTime<=cutoff).slice(-limit);
+    const raw=chosen.map(c=>[String(c.openTime),c.close,c.high,c.low,c.close,c.volume,0]);
+    return {retCode:0,result:{category:'spot',list:raw.reverse()}};
+  };
+  const loaded=await loadDailyVWAP(minuteBars.slice(-300),{symbol:'BTCUSDT'},ctx,mock,new AbortController().signal);
+  assert.equal(loaded.vwap,100); assert.equal(loaded.vwapCandles,650);
+  assert.equal(calls,1);
+  assert.equal(minuteBars.slice(-300).length,300);
+}
+await assert.rejects(()=>loadDailyVWAP(minuteBars.slice(-300),{symbol:'BTCUSDT'},{...context,timeframe:'1m',asOf:start+650*60000},async()=>({retCode:0,result:{list:[]}}),new AbortController().signal), /incomplete session/);
+const abort=new AbortController();abort.abort();
+await assert.rejects(()=>loadDailyVWAP(minuteBars.slice(-300),{symbol:'BTCUSDT'},{...context,timeframe:'1m',asOf:start+650*60000},async()=>[],abort.signal), {name:'AbortError'});
+console.log('Passed: VWAP hand calculation, session reset, full coverage, candle cutoff, volume validation, signed inclusive proximity AND filters, Bybit backfill, and cancellation.');

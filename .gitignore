@@ -1,0 +1,25 @@
+# Local dependencies, editors and test output.
+node_modules/
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+coverage/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+Thumbs.db
+
+# Local secrets are never needed by this public-market-data scanner.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# dist/ is the application source and must be committed for GitHub Pages.
+!/dist/
+!/dist/**

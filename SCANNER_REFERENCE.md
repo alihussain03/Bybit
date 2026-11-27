@@ -1,0 +1,373 @@
+# Bybit scanner reference
+
+Current implementation reference, updated 2026-11-25. This document describes the Bybit scanner at `dist/index.html`. Update it when calculations or behavior change.
+
+## Start and use
+
+For a published website, open its HTTPS link in a browser with internet access;
+Node.js is not needed on the visitor's device. See [GitHub Pages deployment](DEPLOYMENT.md).
+
+Local use requires Node.js 20 or newer and a browser with internet access. No npm runtime dependencies are required.
+
+```sh
+npm start
+```
+
+Open `http://127.0.0.1:8080`. For another port:
+
+```sh
+node server.mjs --port 8081 --open
+```
+
+The Bybit scanner is the main page. Choose the market, universe, indicator timeframe and optional bounds, then click **Scan market**. Startup restores preferences but does not start scanning automatically. After the first scan, automatic refresh follows the configured interval.
+
+The scanner shortlists charts for review. It uses public market data, needs no API keys, and does not place orders or manage positions. Screening results are not guaranteed trade signals.
+
+## Markets and API environment
+
+The supported environment is **Bybit.com mainnet**:
+
+| Connection | Address |
+| --- | --- |
+| Public REST | `https://api.bybit.com/v5/market/` |
+| Spot WebSocket | `wss://stream.bybit.com/v5/public/spot` |
+| Perpetual WebSocket | `wss://stream.bybit.com/v5/public/linear` |
+
+Market eligibility:
+
+- **Spot USDT pairs**: `category=spot`, status `Trading`, quote coin `USDT`, and no contract type.
+- **USDT perpetual contracts**: `category=linear`, status `Trading`, quote and settlement coin `USDT`, and contract type `LinearPerpetual`.
+
+Symbols must match the application's uppercase alphanumeric `...USDT` format. Instruments are rediscovered every scan. Spot discovery is non-paginated; linear discovery requests up to 1,000 instruments per page and follows `nextPageCursor`. Repeated cursors are rejected.
+
+**Bybit EU is separate.** The app does not switch to `api.bybit.eu`, merge its catalogue, or establish whether an EU account can trade a displayed instrument. Official guidance identifies an EU hostname and broker restrictions. Browser probes on 2026-11-24 returned different global/EU spot catalogues; the sampled EU linear query returned no instruments. Availability can change. See [Bybit integration guidance](https://bybit-exchange.github.io/docs/v5/guide).
+
+## Controls and defaults
+
+Saved settings override these defaults independently for each market.
+
+| Control | Default | Behavior |
+| --- | --- | --- |
+| Market | Spot USDT | Switching cancels work, clears results and restores that market's preferences. |
+| Indicator timeframe | 5m | Available: 1m, 5m, 15m, 30m, 1h, 4h, 1d and 1w. |
+| Universe | Top N | Rank by rolling 24h USDT turnover before applying bounds. |
+| Top N | 50 | Integer from 1 to 5,000; all-eligible and watchlist-only modes are also available. |
+| Refresh | 60 seconds | 0 means manual; automatic intervals must be at least 5 seconds. |
+| Depth distance | 0.5% | Distance on each side of the order-book midpoint. |
+| Order estimate | Blank | A positive USDT amount enables slippage calculation. |
+| Executed trade flow | Off | Enables public trade subscriptions and rolling 5m imbalance. |
+| Numerical bounds | Blank | No restriction. |
+| Watchlist | Empty | Pin a result to save it for the selected market. |
+
+Top-N ranking requires complete 24h turnover data for the eligible catalogue; otherwise the scan reports unavailable ranking. Active watched pairs are added even outside top N. Unavailable/inactive watched symbols produce a notice.
+
+Pinned pairs remain above other results even when they fail bounds. Pair search still applies to them. Watchlist-only mode scans eligible pinned symbols.
+
+## Time and data sources
+
+Each scan captures one Bybit server-time cutoff `T` in milliseconds. A candle is completed only when `closeTime < T`. For intervals from 1m through 1d with duration `d`, the expected latest completed close is `floor(T / d) * d - 1 millisecond`. Weekly boundaries use Monday 00:00 UTC instead of Unix-epoch week alignment.
+
+Histories are deduplicated by opening timestamp and sorted oldest first. Required histories must be contiguous and end at the expected completed candle. Forming candles are excluded.
+
+| Data | Source / time basis |
+| --- | --- |
+| Displayed price | Ticker `lastPrice`; live-price snapshot captured by the scan. |
+| 24h USDT volume | Ticker `turnover24h`; rolling quote turnover, not base quantity. |
+| 1m/5m/15m returns | Completed 1m closes at the common scan cutoff. |
+| MACD, RSI, ATR | Completed candles on the selected indicator timeframe. |
+| RVOL | Completed 5m base volumes. |
+| Daily VWAP | Complete UTC session of completed 1m candles. |
+| Spread | Ticker best quotes, replaced by book quotes when a book is requested. |
+| Depth and slippage | Per-pair REST order-book snapshot. |
+| OI | Historical base-coin samples on exact 5m boundaries. |
+| Funding | Ticker rate/time and instrument interval metadata. |
+| Trade flow and liquidations | Rolling WebSocket windows using event timestamps and the local clock. |
+
+The page identifies Bybit.com, market, indicator timeframe, scan cutoff and ticker timestamp. Book and OI timestamps are optional columns. Sources are not an atomic snapshot: books arrive later than the initial ticker, and streams continue between scans. Keep the local clock accurate for rolling windows and age labels.
+
+## Calculations
+
+### MACD, signal and histogram
+
+Using completed closes on the selected timeframe:
+
+```text
+MACD = EMA(close, 12) - EMA(close, 26)
+Signal = EMA(MACD, 9)
+Histogram = MACD - Signal
+alpha = 2 / (period + 1)
+EMA next = EMA previous + alpha * (value - EMA previous)
+```
+
+Each EMA starts from the simple average of its first full period. The signal starts from the first available MACD values. The scanner requires at least 100 contiguous completed candles for this indicator group.
+
+MACD, signal and histogram use raw quote-price units, not percentages of price. Signal and histogram are selectable columns.
+
+### RSI
+
+RSI uses Wilder smoothing over 14 close-to-close changes:
+
+```text
+change = close current - close previous
+Gain = max(change, 0)
+Loss = max(-change, 0)
+RS = WilderAverage(Gain, 14) / WilderAverage(Loss, 14)
+RSI = 100 - 100 / (1 + RS)
+```
+
+Wilder averages start from a simple 14-value mean, then use `average += (value - average) / 14`. With positive gains and no losses, RSI is 100; with neither gains nor losses, RSI is 50. Falling-only history produces 0. The scanner requires at least 100 contiguous completed candles on the selected timeframe.
+
+### ATR percentage
+
+```text
+TR = max(high - low, abs(high - previous close), abs(low - previous close))
+ATR = WilderAverage(TR, 14)
+ATR% = ATR / latest completed close * 100
+```
+
+The first supplied candle uses `high - low` because its previous close is outside the supplied history. ATR uses the same Wilder initialization as RSI. The scanner requires at least 100 contiguous completed candles. ATR% describes the selected timeframe; it is not always a 5m measure.
+
+### Daily VWAP and signed distance
+
+VWAP always uses **1m candles**, independently of the indicator timeframe:
+
+```text
+Typical price = (high + low + close) / 3
+VWAP = sum(Typical price * base volume) / sum(base volume)
+VWAP distance% = (latest completed 1m close - VWAP) / VWAP * 100
+```
+
+The session anchors at **00:00 UTC of the day containing the latest completed minute**. At exactly midnight, the last completed minute belongs to the preceding day's session. After the first new-day minute closes, the session resets.
+
+The complete session must contain valid prices, nonnegative base volumes and positive total volume. Gaps, insufficient history or zero total volume produce unavailable. This is an HLC3 candle approximation, not a tick-by-tick execution VWAP. Positive distance means above VWAP; negative means below.
+
+### Short-term returns
+
+Let `C0` be the latest completed 1m close and `Cn` the completed close exactly `n` minutes earlier:
+
+```text
+Return(n)% = (C0 / Cn - 1) * 100
+n = 1, 5 or 15
+```
+
+At least 16 contiguous completed 1m candles ending at the expected cutoff are required. Changing indicator timeframe does not change these windows. Returns do not use the displayed live ticker price.
+
+### Five-minute relative volume
+
+```text
+Baseline = mean(base volumes of the preceding 20 completed 5m candles)
+RVOL = latest completed 5m base volume / Baseline
+```
+
+The measured candle is excluded from its own baseline. The latest 21 completed 5m candles must be contiguous. Insufficient history, invalid volume or a zero baseline produces unavailable. A genuinely zero-volume measured candle with a positive baseline produces 0. Values are displayed as multiples, such as 0.8, 1.5 or 3.0 times baseline.
+
+### Bid/ask spread
+
+```text
+Midpoint = (best ask + best bid) / 2
+Spread% = (best ask - best bid) / Midpoint * 100
+```
+
+Bid must be positive and ask must be at least bid. Missing/invalid quotes produce unavailable, not zero. The maximum-spread filter uses book spread when a book is fetched, otherwise ticker spread.
+
+### Bid and ask depth
+
+For configured distance `b` percent from midpoint `M`:
+
+```text
+Bid boundary = M * (1 - b / 100)
+Ask boundary = M * (1 + b / 100)
+Bid depth USDT = sum(price * quantity) for bids at or above Bid boundary
+Ask depth USDT = sum(price * quantity) for asks at or below Ask boundary
+```
+
+The request returns up to **200 levels per side**. If the returned book does not extend through the requested boundary, the amount is marked as a lower bound with a greater-than-or-equal prefix. Minimum depth requires **both** returned side amounts to meet the threshold; a lower bound is sufficient if it already meets that threshold.
+
+Books are fetched for watched pairs or pairs passing the non-depth filters, only when a depth/slippage/book-time column is visible, minimum depth is specified, or a positive order estimate is entered. Hidden, unused depth metrics add no requests.
+
+### Estimated buy and sell slippage
+
+For entered USDT amount `Q > 0`, consume asks for the buy estimate and bids for the sell estimate. Each level contributes at most `price * quantity` USDT; partially consuming a level contributes its corresponding fractional base quantity.
+
+```text
+Average execution price = Q / total base quantity consumed
+Buy slippage% = (Average execution price / Midpoint - 1) * 100
+Sell slippage% = (1 - Average execution price / Midpoint) * 100
+```
+
+The sell amount represents **target USDT proceeds**, not a fixed holding quantity. If the returned book cannot provide `Q`, show **Insufficient depth** without a numeric estimate. Blank/zero order amount leaves estimates unavailable.
+
+Estimates are snapshots relative to midpoint. They include spread but exclude fees, later book changes, latency and market impact.
+
+## Futures calculations
+
+Futures columns are hidden for spot. Spot makes no futures requests or liquidation subscriptions.
+
+### Open interest
+
+OI comes from `/open-interest`, using `intervalTime=5min`, up to 10 historical samples and the scan cutoff as `endTime`. Values are **base-coin quantity**, such as BTC for BTCUSDT, representing the API's sum of both sides.
+
+```text
+t = floor(scan cutoff / 5 minutes) * 5 minutes
+OI = openInterest sample at t
+OI 5m change% = (OI(t) / OI(t - 5 minutes) - 1) * 100
+OI 15m change% = (OI(t) / OI(t - 15 minutes) - 1) * 100
+```
+
+Exact timestamps must exist and the earlier denominator must be positive. Missing expected samples produce unavailable; another timestamp is not substituted. Publication delays can leave OI unavailable temporarily. Changes do not use price-driven USDT notional. An OI sample-time column is available.
+
+OI history loads only when an OI/value/change/time column is visible and the pair is shortlisted or watched. See [Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest).
+
+### Funding
+
+```text
+Funding rate% = ticker fundingRate * 100
+Funding interval hours = instrument fundingInterval / 60
+Next funding time = ticker nextFundingTime, displayed in UTC
+```
+
+The interval comes from instrument metadata; eight hours is not assumed universally. Missing fields remain unavailable.
+
+### Long and short liquidations
+
+The documented `allLiquidation.SYMBOL` stream supplies counts over a rolling **5 minutes**:
+
+- `S=Buy`: a long position was liquidated; increment the long count.
+- `S=Sell`: a short position was liquidated; increment the short count.
+
+Counts represent received **events**, not unique traders, unique positions, base volume or USDT notional. Stream `p` is a bankruptcy price; `p * v` is not exposed as a liquidation-notional column. See [Bybit liquidation semantics](https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation).
+
+Zero counts are published only after complete monitoring coverage. Warmup, disconnection, unknown symbols or incomplete coverage produce unavailable.
+
+## Optional executed trade flow
+
+Enable **Executed trade flow** to subscribe to `publicTrade.SYMBOL`. Its `S` field is the taker side. For a rolling **5-minute** window:
+
+```text
+Trade USDT value = trade price * base quantity
+Buy volume = sum(USDT value where taker side is Buy)
+Sell volume = sum(USDT value where taker side is Sell)
+Trade flow% = (Buy volume - Sell volume) / (Buy volume + Sell volume) * 100
+```
+
+Values range from -100% to +100%. Zero total executed volume produces unavailable. This measures executed trades, not resting order-book imbalance. Trade IDs deduplicate repeated trade messages. A complete monitored window is required.
+
+## Filters, table and exports
+
+All numerical **filter bounds** are optional. Blank removes a bound; zero is explicit. Bounds are inclusive in the current page, including MACD and RSI. Minimum cannot exceed maximum. Enabled bounds must pass together. Unavailable data fails a bound for that metric; without a bound it does not exclude a row.
+
+| Metric | Bounds |
+| --- | --- |
+| 1m, 5m and 15m returns | Separate minimum and maximum for each window |
+| MACD | Minimum and maximum, raw quote-price units |
+| RSI | Minimum and maximum within 0 to 100 |
+| ATR% | Minimum and maximum |
+| 24h USDT turnover | Minimum |
+| RVOL | Minimum |
+| Spread% | Maximum |
+| Depth USDT | Minimum on each side |
+
+Depth distance, top-N count and refresh interval are configuration parameters, not optional screening bounds. VWAP distance currently has no dedicated filter.
+
+Default columns: pair, ticker price, 1m%, 5m%, 15m%, RVOL, ATR%, spread%, VWAP distance%, RSI, MACD, 24h USDT volume, pin and chart. The column chooser adds signal/histogram, VWAP, depth, slippage, book time, trade flow and futures metrics. Header tooltips explain metrics.
+
+Click headings to sort. Pinned rows remain first and unavailable sort values remain last. Default sort is descending 24h turnover. Search, sorting and column visibility operate without issuing a scan. Filters and optional data-fetch requirements apply on the next scan; enabling a detail column may show unavailable until then.
+
+CSV follows visible rows, search, order and selected metric columns. It includes exchange, market, indicator timeframe, cutoff, ticker timestamp, pinned state and warnings. Numeric missing metrics are blank; structured depth/slippage fields use displayed availability or lower-bound labels. The app does not create a persistent scan-history journal.
+
+TradingView uses `BYBIT:SYMBOL` for spot and `BYBIT:SYMBOL.P` for perpetuals. Intervals match the selected timeframe, including `D` and `W`.
+
+## Watchlists and saved settings
+
+Preferences, bounds, visible columns and watched symbols persist in browser local storage:
+
+| Market | Storage key |
+| --- | --- |
+| Spot | `range-bybit-v2:spot` |
+| USDT perpetuals | `range-bybit-v2:linear` |
+
+Markets do not share watchlists or filters. Storage belongs to the browser profile and HTTP origin: changing hostname or port changes the scope. Results, cached candles and stream events are not persisted. Storage failures are reported on the page.
+
+## Refresh and stream lifecycle
+
+A scan validates settings, captures Bybit time, discovers instruments, fetches tickers, selects the universe, calculates candle metrics and conditionally requests details. A completed snapshot is published after workers settle. The scan button is disabled while running, and overlapping scans are rejected.
+
+Automatic refresh waits the configured interval **after completion**, not on a fixed start-to-start schedule. Pause cancels requests, clears the next timer, closes streams and resets coverage. Resume or Scan market starts a new scan. Switching markets cancels work and resets coverage. Leaving the page stops monitoring.
+
+**Monitoring runs only while the application is running.** There is no service monitoring after the page/application closes. Browser background throttling can delay timers.
+
+One public socket monitors at most **50** shortlisted/watched symbols, watched first. Spot opens it only when trade flow is enabled; perpetual monitoring also subscribes to liquidations. Other pairs retain REST metrics but stream metrics are unavailable.
+
+Topics are deduplicated and sent in batches of ten. Every batch must be acknowledged before starting the five-minute warmup. Reconnects, gaps over 45 seconds and recognized incomplete events reset coverage. Heartbeats run every 20 seconds; silent sockets are closed and disconnected sockets retry after 3 seconds. Unknown symbols never receive fabricated zero counts. The same market, symbol set and trade-flow option preserve a socket across scans. Stream-driven table redraws are limited to once per 250ms.
+
+Status reports processed/total coverage, candle failures, matches, elapsed time, last successful snapshot update and stream state. A successful snapshot may still have unavailable metrics: inspect warnings and row tooltips. Snapshots older than two minutes, measured from the oldest of completion/cutoff/ticker times, are marked stale. Stream silence over 45 seconds is marked stale separately.
+
+Failure/cancellation retains the preceding snapshot. If every pair's candle request fails, no replacement is published. API failures are never replaced with fabricated or test data.
+
+## Performance and API handling
+
+Four pair workers share at most four in-flight REST requests. Starts are globally spaced by at least 125ms. Requests have a 15-second timeout and support cancellation.
+
+Completed candles are cached by market, symbol and timeframe, up to 400 histories. Each retains up to 1,740 candles for the 1m session loader or 300 for another interval. Valid same-cutoff history avoids a request. Advancing scans request only new bars when possible; invalid/gapped histories or long gaps reload. UTC-session backfill uses pages of up to 1,000 candles. Reloading clears the cache. Time, instruments and tickers still refresh every scan.
+
+HTTP 429 and Bybit codes 10006/10429 receive up to three total attempts with exponential delays. HTTP 429 respects a numeric `Retry-After` when supplied. HTTP 403 starts a ten-minute request cooldown because it may indicate regional access or IP limiting. Exhausted rate limits stop the scan and cancel workers. No alternative host is silently substituted.
+
+Measured on 2026-11-24 with 10 spot pairs and default columns: cold scan **6.35s / 33 requests**; immediate same-cutoff repeat **2.32s / 3 requests**. These are observations, not promised durations. Larger universes, new candle boundaries, additional timeframes, detail columns and network conditions increase work.
+
+## Validation and limitations
+
+```sh
+npm test
+```
+
+For browser checks, start the server, install Python Playwright and its Chromium browser if needed, then run:
+
+```sh
+npm run test:browser
+```
+
+For another running port:
+
+```sh
+python bybit-browser-tests.py --base-url http://127.0.0.1:8093
+```
+
+Tests cover indicator references, completed candles, return windows, RVOL baseline exclusion, UTC VWAP, spread/depth/slippage, OI samples, nullable bounds, market isolation and chart intervals. Stream tests cover batch acknowledgements, trade deduplication, liquidation sides, warmup, gaps/staleness, reconnects and missing sizes. Performance tests cover concurrency/pacing, cache equivalence, incremental updates, midnight reset, incomplete-history recovery and cancellation. Browser tests cover startup, market switching, persistence, detail loading, CSV, timeframes, refresh/pause and mobile layout. Fixtures remain test-only.
+
+Live browser checks on 2026-11-24 succeeded for spot and perpetual scans, including candles, tickers, books, slippage inputs, OI and funding. Public trade and all-liquidation subscriptions were acknowledged. A full uninterrupted five-minute live window was **not** tested; its rules were tested deterministically. Endpoint access, catalogues and history availability can change.
+
+Limits include 200-level books, 50 streamed symbols, insufficient new-listing history, delayed OI publication, finite-history indicator seeds that may differ from chart platforms, and quotes aging during long scans. Metrics are screening context, not execution guarantees.
+
+## Source map
+
+| File | Responsibility |
+| --- | --- |
+| `dist/index.html` | Main Bybit page and metric explanations |
+| `dist/bybit.css`, `dist/style.css` | Styling |
+| `dist/bybit-app.mjs` | Preferences, workers, optional details, table, refresh and CSV |
+| `dist/bybit-api.mjs` | Requests, rate handling, discovery and candle cache |
+| `dist/bybit-metrics.mjs` | Returns, RVOL, liquidity, OI, filters, flow and chart links |
+| `dist/core.mjs` | Candle normalization, intervals, EMA, MACD, Wilder RSI and ATR |
+| `dist/vwap.mjs` | UTC-session validation and HLC3/base-volume VWAP |
+| `dist/bybit-stream.mjs` | Subscriptions, rolling events, warmup and reconnects |
+| `server.mjs` | Local static server on loopback |
+| `bybit-tests.mjs` | Metric and stream regressions |
+| `bybit-performance-tests.mjs` | Concurrency, cache and cancellation checks |
+| `bybit-browser-tests.py` | Browser integration checks |
+| `package.json` | Run and verification commands |
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Page fails through `file://` | Start the HTTP server; modules need a suitable origin. |
+| Port in use | Choose another `--port`; preferences are scoped to that origin. |
+| Slow scan | Reduce top N, retain the warm cache and enable only needed details. |
+| No matches | Check bounds and coverage; unavailable data fails enabled bounds. Search can hide pins. |
+| VWAP unavailable | Complete 1m UTC-session history and positive volume are required. |
+| OI unavailable | Select an OI column and scan; exact samples may not yet be published. |
+| Depth has a lower-bound prefix | The returned book does not cover the full configured band. |
+| Stream warming up | Allow five uninterrupted minutes after all acknowledgements; gaps restart it. |
+| HTTP 403 / rate limit | Read the notice, wait for cooldown and check regional availability. |
+| Old results after an error | Previous results are retained; inspect timestamps and warnings. |
+| Missing preferences | Confirm browser profile, hostname, port and storage access. |
