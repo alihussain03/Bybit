@@ -1,6 +1,7 @@
 import { PublicAPI } from './bybit-api.mjs';
 import { num, storageKey, returns, rvol, indicators, vwap, spread, bookMetrics, oiChanges, passes, chart } from './bybit-metrics.mjs';
 import { MarketStream } from './bybit-stream.mjs';
+import { ScalpController } from './scalp-app.mjs';
 const $=id=>document.getElementById(id), api=new PublicAPI();
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const filters={min1:'Minimum 1m %',max1:'Maximum 1m %',min5:'Minimum 5m %',max5:'Maximum 5m %',min15:'Minimum 15m %',max15:'Maximum 15m %',minRvol:'Minimum RVOL ×',minVolume:'Minimum 24h volume USDT',atrMin:'Minimum ATR %',atrMax:'Maximum ATR %',maxSpread:'Maximum spread %',minDepth:'Minimum depth each side USDT',rsiMin:'Minimum RSI',rsiMax:'Maximum RSI',macdMin:'Minimum MACD',macdMax:'Maximum MACD'};
@@ -20,6 +21,14 @@ const columns=[
 let market='spot', rows=[], watch=new Set(), selected=new Set(), running=false, paused=false, controller=null,timer=null,lastSuccess=null,asOf=null,quoteTime=null,scanFrame='5m',coverage='',errors=[],sort='volume',direction=-1,monitored=new Set(),storageWarning='';
 const settingsIds=['timeframe','universe','top','refresh','band','order','trades',...Object.keys(filters)];
 let streamRenderTimer=null;
+let scalp=null,restartRequested=false;
+const isScalping=()=>$('workflow').value==='scalp';
+const getScalper=()=>scalp||(scalp=new ScalpController({api,market}));
+function applyWorkflow(){
+  $('scalpPanel').hidden=!isScalping();$('snapshotPanel').hidden=isScalping();$('snapshotOptions').hidden=isScalping();
+  $('streamStatus').hidden=isScalping();$('export').hidden=isScalping();
+  if(isScalping())getScalper().render();
+}
 const stream=new MarketStream({changed:()=>{
   if(streamRenderTimer!==null)return;
   streamRenderTimer=setTimeout(()=>{streamRenderTimer=null;render();},250);
@@ -36,8 +45,12 @@ function restore(){
 function chooser(){ $('columns').innerHTML=columns.filter(c=>!c[4]||market==='linear').map(([id,label])=>`<label><input type="checkbox" data-column="${id}" ${selected.has(id)?'checked':''}> ${label}</label>`).join(''); }
 function bounds(){return Object.fromEntries(Object.keys(filters).map(id=>[id,num($(id).value)]));}
 function validate(){if(Number($('refresh').value)>0&&Number($('refresh').value)<5)throw Error('Refresh must be 0 (manual) or at least 5 seconds.');for(const [a,b]of [['min1','max1'],['min5','max5'],['min15','max15'],['atrMin','atrMax'],['rsiMin','rsiMax'],['macdMin','macdMax']])if($(a).value!==''&&$(b).value!==''&&num($(a).value)>num($(b).value))throw Error(`${filters[a]} must not exceed ${filters[b]}`);}
-function schedule(){clearTimeout(timer);if(!paused&&num($('refresh').value)>0)timer=setTimeout(scan,Math.max(5,Number($('refresh').value))*1000);}
-function stop(){paused=true;clearTimeout(timer);controller?.abort();stream.stop();monitored.clear();$('pause').textContent='Resume';render();}
+function schedule(){clearTimeout(timer);if(!isScalping()&&!paused&&num($('refresh').value)>0)timer=setTimeout(scan,Math.max(5,Number($('refresh').value))*1000);}
+function stop(){paused=true;restartRequested=false;clearTimeout(timer);controller?.abort();stream.stop();scalp?.stop();monitored.clear();$('pause').textContent='Resume';render();}
+function finishScan(){
+  running=false;$('scan').disabled=false;render();
+  if(restartRequested&&!paused){restartRequested=false;Promise.resolve().then(scan);}else schedule();
+}
 function updateStreams(){
   if(paused)return;
   const shortlist=rows.filter(r=>watch.has(r.symbol)||r.eligible).sort((a,b)=>Number(watch.has(b.symbol))-Number(watch.has(a.symbol))||(b.volume??-1)-(a.volume??-1)||a.symbol.localeCompare(b.symbol));
@@ -47,6 +60,13 @@ function updateStreams(){
 async function scan(){
   if(running)return;
   if(!$('controls').reportValidity())return;
+  if(isScalping()){
+    clearTimeout(timer);stream.stop();paused=false;running=true;$('scan').disabled=true;$('pause').textContent='Pause';errors=[];
+    try{await getScalper().start(market,{top:Number($('top').value)});}
+    catch(e){errors.push(e.message);}
+    finally{finishScan();}
+    return;
+  }
   try{validate();}catch(e){$('errors').textContent=e.message;return;}
   clearTimeout(timer);save();paused=false;$('pause').textContent='Pause';running=true;$('scan').disabled=true;
   controller=new AbortController();const signal=controller.signal;
@@ -54,7 +74,7 @@ async function scan(){
   const needBooks=f.minDepth!=null||order>0||['bidDepth','askDepth','buySlip','sellSlip','bookTime'].some(key=>selected.has(key));
   const needOI=category==='linear'&&['oi','oi5','oi15','oiTime'].some(key=>selected.has(key));
   const started=performance.now();
-  errors=[];let processed=0,failed=0,total=0;
+  errors=[];let processed=0,failed=0,noHistory=0,total=0;
   try{
     $('status').textContent='Connecting to Bybit.com…';
     const time=await api.request('time',{},signal);const cutoff=num(time.result?.timeSecond)*1000;
@@ -72,6 +92,7 @@ async function scan(){
     universe=[...new Map([...instruments.filter(p=>watch.has(p.symbol)),...universe].map(p=>[p.symbol,p])).values()];
     const missing=[...watch].filter(s=>!instruments.some(p=>p.symbol===s));
     if(missing.length)errors.push('Inactive/unavailable watched pairs: '+missing.join(', '));
+    api.retainUniverse?.(category,universe.map(p=>p.symbol),[...new Set(['1m','5m',timeframe])]);
     total=universe.length;const next=[];
     let cursor=0;
     async function worker(){while(cursor<universe.length){
@@ -79,14 +100,18 @@ async function scan(){
       if(signal.aborted)throw new DOMException('Aborted','AbortError');
       const t=tickers.get(p.symbol)||{},row={symbol:p.symbol,base:p.baseCoin,price:num(t.lastPrice),volume:num(t.turnover24h),spread:spread(num(t.bid1Price),num(t.ask1Price)),quoteTime:num(tickerData.time),asOf:cutoff,timeframe};
       const warnings=[];
-      try {
-        const one=await api.candles(p.symbol,category,'1m',cutoff,signal,true);
-        const five=await api.candles(p.symbol,category,'5m',cutoff,signal);
-        const indicator=timeframe==='1m'?one:timeframe==='5m'?five:await api.candles(p.symbol,category,timeframe,cutoff,signal);
-        Object.assign(row,returns(one,cutoff),{rvol:rvol(five,cutoff)},indicators(indicator,timeframe,cutoff),vwap(one,cutoff));
-        const missing=['change1','change5','change15','rvol','rsi','macd','atr','vwap'].filter(key=>!Number.isFinite(row[key]));
-        if(missing.length)warnings.push('Incomplete/zero-baseline history: '+missing.join(', '));
-      }catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;failed++;warnings.push('Candles: '+e.message);}
+      const histories={};let candleFailure=false;
+      for(const frame of new Set(['1m','5m',timeframe])){
+        try{histories[frame]=await api.candles(p.symbol,category,frame,cutoff,signal,frame==='1m');}
+        catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;candleFailure=true;warnings.push(frame+' candles: '+e.message);}
+      }
+      if(candleFailure)failed++;
+      if(!Object.keys(histories).length)noHistory++;
+      if(histories['1m'])Object.assign(row,returns(histories['1m'],cutoff),vwap(histories['1m'],cutoff));
+      if(histories['5m'])row.rvol=rvol(histories['5m'],cutoff);
+      if(histories[timeframe])Object.assign(row,indicators(histories[timeframe],timeframe,cutoff));
+      const missing=['change1','change5','change15','rvol','rsi','macd','atr','vwap'].filter(key=>!Number.isFinite(row[key]));
+      if(missing.length)warnings.push('Incomplete/zero-baseline history: '+missing.join(', '));
       // When a book is requested, its spread is authoritative for this scan.
       const shortlisted=passes(row,needBooks?{...f,maxSpread:null}:f,false);
       if(shortlisted||watch.has(p.symbol)){
@@ -105,11 +130,11 @@ async function scan(){
     await Promise.allSettled(Array.from({length:Math.min(4,total)},()=>worker().catch(error=>{workerError??=error;controller.abort();})));
     if(workerError)throw workerError;
     if(signal.aborted)return;
-    if(total>0&&failed===total)throw Error('All candle requests failed');
+    if(total>0&&noHistory===total)throw Error('All candle requests failed');
     rows=next;asOf=cutoff;quoteTime=num(tickerData.time);scanFrame=timeframe;lastSuccess=Date.now();coverage=`${((performance.now()-started)/1000).toFixed(1)}s | ${processed}/${total} processed · ${failed} candle failures · ${rows.filter(r=>r.eligible).length} matches`;
     updateStreams();
   }catch(e){if(!paused)errors.push('Scan failed; previous snapshot retained: '+e.message);else errors.push('Scan paused; previous snapshot retained.');}
-  finally{running=false;$('scan').disabled=false;render();schedule();}
+  finally{finishScan();}
 }
 function display(row,key){
   const v=row[key];
@@ -144,15 +169,20 @@ function render(){
   $('streamStatus').textContent=`${streamStatus} · ${monitored.size} selected for monitoring (maximum 50, watched first) · ${$('trades').checked?'trade flow enabled':'trade flow disabled'} · rolling 5m windows`;
   $('context').textContent=`Bybit.com · ${market==='spot'?'Spot USDT':'USDT perpetual'} · indicators ${scanFrame} · completed-candle cutoff ${asOf?new Date(asOf).toISOString():'awaiting scan'} · ticker snapshot ${quoteTime?new Date(quoteTime).toISOString():'unavailable'}.${snapshotAge==null?'':` Displayed snapshot age ${Math.floor(snapshotAge/1000)}s${snapshotAge>120000?' · STALE DATA (>2m)':''}.`} Settings apply on next scan. Monitoring runs only while this application is running.`;
   $('errors').textContent=[storageWarning,...errors.slice(0,12),...(errors.length>12?[`${errors.length-12} additional pair errors; inspect row tooltips.`]:[])].filter(Boolean).join('\n');
+  if(isScalping()){
+    $('status').textContent=running?'Starting scalping monitor…':scalp?.active?'Scalping monitor running · live quotes and expiring paper alerts':paused?'Paused':'Ready · press Scan market to begin';
+    $('context').textContent='Bybit.com · '+(market==='spot'?'Spot · long setups only':'USDT perpetuals · long and short setups')+' · maximum 50 live markets · universe refresh 60s · setup checks 5s · only while this page is open.';
+  }
 }
 $('controls').onsubmit=e=>{e.preventDefault();scan();};
 $('controls').onchange=()=>{save();};
+$('workflow').onchange=()=>{stop();paused=false;$('pause').textContent='Pause';applyWorkflow();render();};
 $('market').onchange=()=>{
   stop();market=$('market').value;
   // Abort is asynchronous: wait for the prior scan to settle before allowing another.
-  rows=[];watch.clear();lastSuccess=null;asOf=null;quoteTime=null;coverage='';errors=[];restore();paused=false;$('pause').textContent='Pause';render();
+  rows=[];watch.clear();lastSuccess=null;asOf=null;quoteTime=null;coverage='';errors=[];restore();scalp?.setMarket(market);paused=false;$('pause').textContent='Pause';render();
 };
-$('pause').onclick=()=>{if(paused){paused=false;$('pause').textContent='Pause';scan();}else stop();};
+$('pause').onclick=()=>{if(paused){paused=false;$('pause').textContent='Pause';if(running)restartRequested=true;else scan();}else stop();};
 $('search').oninput=render;
 $('columns').onchange=e=>{const id=e.target.dataset.column;if(!id)return;e.target.checked?selected.add(id):selected.delete(id);save();render();};
 $('head').onclick=e=>{const key=e.target.closest('[data-sort]')?.dataset.sort;if(!key)return;direction=sort===key?-direction:1;sort=key;render();};
@@ -164,4 +194,4 @@ $('export').onclick=()=>{
   const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`bybit-${market}-${Date.now()}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 window.addEventListener('pagehide',stop);
-restore();render();setInterval(render,5000);
+restore();applyWorkflow();render();setInterval(render,5000);

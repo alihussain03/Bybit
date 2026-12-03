@@ -48,6 +48,8 @@ with sync_playwright() as p:
     expect(page.locator('iframe')).to_have_count(0)
     expect(page.get_by_role('heading',name='Bybit.')).to_be_visible()
     app=page
+    app.locator('#workflow').select_option('snapshot')
+    app.locator('#snapshotOptions').evaluate('e=>e.open=true')
     expect(app.locator('#market')).to_have_value('spot')
     app.locator('#refresh').fill('0');app.locator('#scan').click()
     expect(app.locator('#status')).to_contain_text('Snapshot ready',timeout=20000)
@@ -93,6 +95,8 @@ with sync_playwright() as p:
     fail=False
     page.screenshot(path=str(Path(tempfile.mkdtemp(prefix='bybit-browser-'))/'scanner.png'),full_page=True)
     page.reload();app=page
+    app.locator('#workflow').select_option('snapshot')
+    app.locator('#snapshotOptions').evaluate('e=>e.open=true')
     stored=page.evaluate("JSON.parse(localStorage.getItem('range-bybit-v2:spot'))")
     assert stored['watch']==['BTCUSDT']
     app.locator('#scan').click();expect(app.locator('#status')).to_contain_text('Snapshot ready',timeout=20000)

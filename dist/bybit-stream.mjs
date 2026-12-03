@@ -1,4 +1,4 @@
-import { flow, num } from './bybit-metrics.mjs';
+import { num } from './bybit-metrics.mjs';
 
 export class MarketStream {
   constructor({Socket=WebSocket,now=()=>Date.now(),changed=()=>{}}={}) {
@@ -129,21 +129,39 @@ export class MarketStream {
       if(!this.symbols.has(e.s)||data.topic.split('.')[1]!==e.s)continue;
       const t=num(e.T),p=num(e.p),v=num(e.v);
       if(!Number.isFinite(t)||!(p>0)||!Number.isFinite(v)||v<0||!['Buy','Sell'].includes(e.S)){incomplete();continue;}
-      const record=this.records.get(e.s)||{trades:[],liquidations:[],ids:new Map()};
+      const record=this.records.get(e.s)||{trades:[],liquidations:[],ids:new Map(),tradeHead:0,liquidationHead:0,buy:0,sell:0,long:0,short:0};
       const key=liquidation?null:e.i;
       if(key&&record.ids.has(key))continue;
       if(key)record.ids.set(key,t);
-      record[liquidation?'liquidations':'trades'].push({t,side:e.S,value:p*v});
+      const kind=liquidation?'liquidations':'trades',head=liquidation?'liquidationHead':'tradeHead';
+      const events=record[kind],event={t,side:e.S,value:p*v,id:key};
+      // Usually append in event order. Preserve correctness for a delayed event
+      // without sorting or copying the whole rolling window on every packet.
+      if(events.length>record[head]&&events.at(-1).t>t){
+        let lo=record[head],hi=events.length;
+        while(lo<hi){const mid=(lo+hi)>>>1;if(events[mid].t<=t)lo=mid+1;else hi=mid;}
+        events.splice(lo,0,event);
+      }else events.push(event);
+      if(liquidation)record[e.S==='Buy'?'long':'short']++;
+      else record[e.S==='Buy'?'buy':'sell']+=event.value;
       this.records.set(e.s,record);
     }
-    this.prune();this.changed();
+    this.prune(data.topic.split('.')[1]);this.changed();
   }
   prune(symbol) {
     const cutoff=this.now()-300000;
     const records=symbol?[this.records.get(symbol)].filter(Boolean):this.records.values();
     for(const record of records) {
-      for(const k of ['trades','liquidations'])record[k]=record[k].filter(e=>e.t>cutoff);
-      for(const [id,t]of record.ids)if(t<=cutoff)record.ids.delete(id);
+      for(const kind of ['trades','liquidations']){
+        const liquidation=kind==='liquidations',head=liquidation?'liquidationHead':'tradeHead',events=record[kind];
+        while(record[head]<events.length&&events[record[head]].t<=cutoff){
+          const event=events[record[head]++];
+          if(liquidation)record[event.side==='Buy'?'long':'short']--;
+          else {record[event.side==='Buy'?'buy':'sell']-=event.value;if(event.id)record.ids.delete(event.id);}
+        }
+        if(record[head]===events.length){record[kind]=[];record[head]=0;if(liquidation){record.long=0;record.short=0;}else{record.buy=0;record.sell=0;}}
+        else if(record[head]>1024&&record[head]>=events.length/2){record[kind]=events.slice(record[head]);record[head]=0;}
+      }
     }
   }
   covered(symbol) {
@@ -154,11 +172,12 @@ export class MarketStream {
   metrics(symbol) {
     this.prune(symbol);
     if(!this.covered(symbol))return {flow:null,longLiq:null,shortLiq:null,streamState:'Warming up / unavailable'};
-    const r=this.records.get(symbol)||{trades:[],liquidations:[]};
+    const r=this.records.get(symbol)||{buy:0,sell:0,long:0,short:0};
+    const total=r.buy+r.sell;
     return {
-      flow:this.tradesEnabled?flow(r.trades):null,
-      longLiq:this.market==='linear'?r.liquidations.filter(e=>e.side==='Buy').length:null,
-      shortLiq:this.market==='linear'?r.liquidations.filter(e=>e.side==='Sell').length:null,
+      flow:this.tradesEnabled&&total>0?(r.buy-r.sell)/total*100:null,
+      longLiq:this.market==='linear'?r.long:null,
+      shortLiq:this.market==='linear'?r.short:null,
       streamState:'Complete rolling 5m coverage'
     };
   }

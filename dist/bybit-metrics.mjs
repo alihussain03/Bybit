@@ -7,11 +7,12 @@ export function activeInstruments(list, market) {
 }
 export function contiguous(c, timeframe, asOf, minimum) {
   const step = INTERVALS[timeframe];
-  return c.length >= minimum && c.at(-1).closeTime === lastCloseTime(asOf,timeframe) && c.every((v,i) => !i || v.openTime === c[i-1].openTime+step);
+  return c.length >= minimum && c.at(-1).closeTime === lastCloseTime(asOf,timeframe) && c.every((v,i) => Number.isFinite(v.openTime) && v.closeTime === v.openTime+step-1 && (!i || v.openTime === c[i-1].openTime+step));
 }
 export function returns(c, asOf) {
-  if (!contiguous(c,'1m',asOf,16)) return {change1:null,change5:null,change15:null};
-  return Object.fromEntries([1,5,15].map(n => [`change${n}`, (c.at(-1).close/c.at(-1-n).close-1)*100]));
+  const recent=c.slice(-16);
+  if (!contiguous(recent,'1m',asOf,16) || recent.some(v=>!Number.isFinite(v.close)||v.close<=0)) return {change1:null,change5:null,change15:null};
+  return Object.fromEntries([1,5,15].map(n => [`change${n}`, (recent.at(-1).close/recent.at(-1-n).close-1)*100]));
 }
 export function rvol(c, asOf) {
   if (!contiguous(c.slice(-21),'5m',asOf,21)) return null;
@@ -21,9 +22,15 @@ export function rvol(c, asOf) {
   return mean>0 ? v[20]/mean : null;
 }
 export function indicators(c, timeframe, asOf) {
-  if(!contiguous(c,timeframe,asOf,100)) return {macd:null,signal:null,histogram:null,rsi:null,atr:null};
-  const closes=c.map(c=>c.close);
-  return {...macd(closes).at(-1),rsi:rsi(closes),atr:atrPercent(c)};
+  // A gap before the recent indicator history must not invalidate it merely
+  // because the same 1m response also supplies the full UTC session for VWAP.
+  let start=c.length-1;
+  while(start>0 && c[start].openTime===c[start-1].openTime+INTERVALS[timeframe])start--;
+  const recent=c.slice(Math.max(0,start));
+  const unavailable={macd:null,signal:null,histogram:null,rsi:null,atr:null};
+  if(!contiguous(recent,timeframe,asOf,100) || recent.some(v=>![v.close,v.high,v.low].every(Number.isFinite)||v.low<=0||v.high<v.close||v.low>v.close))return unavailable;
+  const closes=recent.map(c=>c.close);
+  return {...macd(closes).at(-1),rsi:rsi(closes),atr:atrPercent(recent)};
 }
 export function vwap(c, asOf) {
   try { const v=dailyVWAP(c,{asOf,timeframe:'1m'}); return {vwap:v.vwap,vwapDistance:v.vwapDistance}; }

@@ -1,6 +1,7 @@
 import { normalizeCandles, BYBIT_INTERVALS, INTERVALS, lastCloseTime } from './core.mjs';
 import { activeInstruments } from './bybit-metrics.mjs';
 export const ORIGIN='https://api.bybit.com';
+export const HISTORY_LIMITS=Object.freeze({histories:2000,candles:1000000});
 export const delay=(ms,signal)=>new Promise((resolve,reject)=>{
   if(signal?.aborted) return reject(new DOMException('Aborted','AbortError'));
   const abort=()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'));};
@@ -8,7 +9,18 @@ export const delay=(ms,signal)=>new Promise((resolve,reject)=>{
   signal?.addEventListener('abort',abort,{once:true});
 });
 export class PublicAPI {
-  constructor(fetcher=(...args)=>fetch(...args)) {this.fetcher=fetcher;this.queue=Promise.resolve();this.blockedUntil=0;this.nextStart=0;this.inflight=0;this.waiters=[];this.history=new Map();}
+  constructor(fetcher=(...args)=>fetch(...args)) {this.fetcher=fetcher;this.queue=Promise.resolve();this.blockedUntil=0;this.nextStart=0;this.inflight=0;this.waiters=[];this.history=new Map();this.retainedKeys=null;}
+  retainUniverse(market,symbols,timeframes=['1m','5m']) {
+    const pairs=[...new Set(symbols)],frames=[...new Set(timeframes)];
+    if(frames.some(frame=>!Object.hasOwn(INTERVALS,frame)))throw Error('Invalid candle timeframe');
+    const histories=pairs.length*frames.length;
+    const maxCandles=pairs.length*frames.reduce((sum,frame)=>sum+(frame==='1m'?1740:300),0);
+    if(histories>HISTORY_LIMITS.histories||maxCandles>HISTORY_LIMITS.candles)throw Error(`Selected universe exceeds the candle cache budget (${HISTORY_LIMITS.candles.toLocaleString('en-US')} candles). Reduce Top N or use a smaller watchlist.`);
+    const keys=new Set(pairs.flatMap(symbol=>frames.map(frame=>`${market}:${symbol}:${frame}`)));
+    for(const key of this.history.keys())if(!keys.has(key))this.history.delete(key);
+    this.retainedKeys=keys;
+    return {symbols:pairs.length,histories,maxCandles};
+  }
   async acquire(signal) {
     if(signal?.aborted)throw new DOMException('Aborted','AbortError');
     if(this.inflight<4){this.inflight++;return;}
@@ -73,9 +85,13 @@ export class PublicAPI {
       end=candles[0].openTime-1;
     }
     if(signal?.aborted)throw new DOMException('Aborted','AbortError');
-    const result=[...new Map(rows.map(c=>[c.openTime,c])).values()].sort((a,b)=>a.openTime-b.openTime).slice(-(session?1740:300));
-    this.history.delete(key);this.history.set(key,result);
-    if(this.history.size>400)this.history.delete(this.history.keys().next().value);
+    const result=[...new Map(rows.map(c=>[c.openTime,c])).values()].sort((a,b)=>a.openTime-b.openTime).slice(-(session&&timeframe==='1m'?1740:300));
+    // Explicit universes keep their entire bounded working set. A fixed 400-key
+    // eviction limit made sequential scans of 250 pairs reload every history.
+    if(!this.retainedKeys||this.retainedKeys.has(key)){
+      this.history.delete(key);this.history.set(key,result);
+      if(!this.retainedKeys&&this.history.size>400)this.history.delete(this.history.keys().next().value);
+    }
     return result;
   }
 }

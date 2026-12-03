@@ -1,16 +1,17 @@
 {
   "name": "bybit-scanner-local",
-  "version": "3.6.1",
+  "version": "4.0.0",
   "private": true,
   "type": "module",
-  "description": "Local Bybit USDT spot discovery with recent activity, spread and optional indicator filters",
+  "description": "Bybit live scalping screener with cost-gated paper alerts and recorded outcomes",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "start": "node server.mjs --open",
-    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-stream-tests.mjs && node bybit-app-tests.mjs && node bybit-filter-tests.mjs && node bybit-performance-tests.mjs",
+    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-stream-tests.mjs && node bybit-app-tests.mjs && node bybit-filter-tests.mjs && node bybit-performance-tests.mjs && node bybit-history-tests.mjs && node bybit-live-tests.mjs && node bybit-stream-performance-tests.mjs && node scalp-engine-tests.mjs && node scalp-app-tests.mjs && node bybit-app-failure-tests.mjs",
     "test:browser": "python bybit-browser-tests.py",
-    "test:bybit-browser": "python bybit-browser-tests.py"
+    "test:bybit-browser": "python bybit-browser-tests.py",
+    "test:scalp-browser": "node scalp-browser-tests.mjs"
   }
 }
