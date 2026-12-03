@@ -1,6 +1,6 @@
 # Bybit scanner reference
 
-Current implementation reference, updated 2026-11-25. This document describes the Bybit scanner at `dist/index.html`. Update it when calculations or behavior change.
+Current implementation reference, updated 2026-12-03. This document describes the Bybit scanner at `dist/index.html`. Update it when calculations or behavior change.
 
 ## Start and use
 
@@ -168,7 +168,7 @@ Midpoint = (best ask + best bid) / 2
 Spread% = (best ask - best bid) / Midpoint * 100
 ```
 
-Bid must be positive and ask must be at least bid. Missing/invalid quotes produce unavailable, not zero. The maximum-spread filter uses book spread when a book is fetched, otherwise ticker spread.
+Bid must be positive and ask must be at least bid. Missing/invalid quotes produce unavailable, not zero. The maximum-spread filter uses book spread when a book is requested, otherwise ticker spread. When requesting a book, the earlier ticker spread does not exclude the pair before the book arrives; other bounds still apply. If the requested book fails, spread is unavailable and fails an enabled spread bound.
 
 ### Bid and ask depth
 
@@ -183,7 +183,7 @@ Ask depth USDT = sum(price * quantity) for asks at or below Ask boundary
 
 The request returns up to **200 levels per side**. If the returned book does not extend through the requested boundary, the amount is marked as a lower bound with a greater-than-or-equal prefix. Minimum depth requires **both** returned side amounts to meet the threshold; a lower bound is sufficient if it already meets that threshold.
 
-Books are fetched for watched pairs or pairs passing the non-depth filters, only when a depth/slippage/book-time column is visible, minimum depth is specified, or a positive order estimate is entered. Hidden, unused depth metrics add no requests.
+Books are fetched for watched pairs or pairs passing the non-liquidity filters (spread is evaluated after the book), only when a depth/slippage/book-time column is visible, minimum depth is specified, or a positive order estimate is entered. Hidden, unused depth metrics add no requests.
 
 ### Estimated buy and sell slippage
 
@@ -296,11 +296,11 @@ Automatic refresh waits the configured interval **after completion**, not on a f
 
 **Monitoring runs only while the application is running.** There is no service monitoring after the page/application closes. Browser background throttling can delay timers.
 
-One public socket monitors at most **50** shortlisted/watched symbols, watched first. Spot opens it only when trade flow is enabled; perpetual monitoring also subscribes to liquidations. Other pairs retain REST metrics but stream metrics are unavailable.
+One public socket monitors at most **50** shortlisted/watched symbols, watched first, then descending 24h turnover with a symbol tie-break. Worker completion order does not change this selection. Spot opens it only when trade flow is enabled; perpetual monitoring also subscribes to liquidations. Other pairs retain REST metrics but stream metrics are unavailable.
 
-Topics are deduplicated and sent in batches of ten. Every batch must be acknowledged before starting the five-minute warmup. Reconnects, gaps over 45 seconds and recognized incomplete events reset coverage. Heartbeats run every 20 seconds; silent sockets are closed and disconnected sockets retry after 3 seconds. Unknown symbols never receive fabricated zero counts. The same market, symbol set and trade-flow option preserve a socket across scans. Stream-driven table redraws are limited to once per 250ms.
+Topics are deduplicated and sent in batches of ten. Subscription changes use the existing connection. Every batch in a membership update must be acknowledged before newly monitored pairs start their five-minute warmup. Unchanged pairs retain their events and coverage throughout the update; removed pairs are discarded immediately. Rapid changes are reconciled to the latest selection after outstanding acknowledgements. Reconnects, gaps over 45 seconds and recognized incomplete events reset coverage. Heartbeats run every 20 seconds; silent sockets are closed and disconnected sockets retry after 3 seconds. Unknown symbols never receive fabricated zero counts. The same market and trade-flow option preserve a socket across shortlist changes. Market or trade-flow mode changes, disconnections and pauses still reset coverage. Reconnects subscribe to the latest selected symbols. Stream-driven table redraws are limited to once per 250ms and continue during REST scans. Periodic freshness checks also continue during scans, so disconnected or stale streams show unavailable values while scan progress and the preceding completed REST snapshot are preserved.
 
-Status reports processed/total coverage, candle failures, matches, elapsed time, last successful snapshot update and stream state. A successful snapshot may still have unavailable metrics: inspect warnings and row tooltips. Snapshots older than two minutes, measured from the oldest of completion/cutoff/ticker times, are marked stale. Stream silence over 45 seconds is marked stale separately.
+Status reports processed/total coverage, candle failures, matches, elapsed time, last successful snapshot update and stream state. A successful snapshot may still have unavailable metrics: inspect warnings and row tooltips. Snapshots older than two minutes, measured from the oldest of completion/cutoff/ticker times, are marked stale. Stream silence over 45 seconds is marked stale separately. Displayed snapshot age and its stale warning remain visible during ongoing scans; the refresh interval is still a wait after scan completion, not a guarantee of quote freshness.
 
 Failure/cancellation retains the preceding snapshot. If every pair's candle request fails, no replacement is published. API failures are never replaced with fabricated or test data.
 
@@ -332,7 +332,7 @@ For another running port:
 python bybit-browser-tests.py --base-url http://127.0.0.1:8093
 ```
 
-Tests cover indicator references, completed candles, return windows, RVOL baseline exclusion, UTC VWAP, spread/depth/slippage, OI samples, nullable bounds, market isolation and chart intervals. Stream tests cover batch acknowledgements, trade deduplication, liquidation sides, warmup, gaps/staleness, reconnects and missing sizes. Performance tests cover concurrency/pacing, cache equivalence, incremental updates, midnight reset, incomplete-history recovery and cancellation. Browser tests cover startup, market switching, persistence, detail loading, CSV, timeframes, refresh/pause and mobile layout. Fixtures remain test-only.
+Tests cover indicator references, completed candles, return windows, RVOL baseline exclusion, UTC VWAP, spread/depth/slippage, OI samples, nullable bounds, market isolation and chart intervals. Stream tests cover batch acknowledgements, trade deduplication, liquidation sides, warmup, gaps/staleness, reconnects and missing sizes, plus retained-pair coverage, rapid subscription changes and reconnect selection. Filter regressions cover authoritative book spread, book failure, missing ticker quotes and stable monitoring selection. Page regression tests cover disconnects, queued redraws, live updates and silent-stream expiry during pending scans, including preservation of scan progress and completed REST snapshots. Performance tests cover concurrency/pacing, cache equivalence, incremental updates, midnight reset, incomplete-history recovery and cancellation. Browser tests cover startup, market switching, persistence, detail loading, CSV, timeframes, refresh/pause and mobile layout. Fixtures remain test-only.
 
 Live browser checks on 2026-11-24 succeeded for spot and perpetual scans, including candles, tickers, books, slippage inputs, OI and funding. Public trade and all-liquidation subscriptions were acknowledged. A full uninterrupted five-minute live window was **not** tested; its rules were tested deterministically. Endpoint access, catalogues and history availability can change.
 
@@ -352,6 +352,9 @@ Limits include 200-level books, 50 streamed symbols, insufficient new-listing hi
 | `dist/bybit-stream.mjs` | Subscriptions, rolling events, warmup and reconnects |
 | `server.mjs` | Local static server on loopback |
 | `bybit-tests.mjs` | Metric and stream regressions |
+| `bybit-stream-tests.mjs` | Incremental subscriptions and per-pair coverage |
+| `bybit-filter-tests.mjs` | Book spread filtering and stable monitoring selection |
+| `bybit-app-tests.mjs` | Stream rendering and snapshot age during scans |
 | `bybit-performance-tests.mjs` | Concurrency, cache and cancellation checks |
 | `bybit-browser-tests.py` | Browser integration checks |
 | `package.json` | Run and verification commands |

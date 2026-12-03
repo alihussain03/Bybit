@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs --open",
-    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-performance-tests.mjs",
+    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-stream-tests.mjs && node bybit-app-tests.mjs && node bybit-filter-tests.mjs && node bybit-performance-tests.mjs",
     "test:browser": "python bybit-browser-tests.py",
     "test:bybit-browser": "python bybit-browser-tests.py"
   }

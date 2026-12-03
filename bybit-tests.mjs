@@ -68,11 +68,11 @@ sockets[2].onmessage({data:JSON.stringify({op:'subscribe',success:true})});asser
 const symbols=Array.from({length:12},(_,i)=>'COIN'+i+'USDT');
 stream.start('linear',symbols,true);const batched=sockets.at(-1);batched.open();
 assert.equal(batched.sent.length,3);
-batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:'0'})});
+batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:batched.sent[0].req_id})});
 advanceStream(300001,batched);assert.equal(stream.metrics(symbols[0]).longLiq,null);
-batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:'10'})});
+batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:batched.sent[1].req_id})});
 assert.equal(stream.ackAt,null);
-batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:'20'})});
+batched.onmessage({data:JSON.stringify({op:'subscribe',success:true,req_id:batched.sent[2].req_id})});
 assert.equal(stream.metrics(symbols[0]).longLiq,null);
 advanceStream(300001,batched);assert.equal(stream.metrics(symbols[0]).longLiq,0);
 assert.equal(stream.metrics('UNSUBSCRIBEDUSDT').longLiq,null);

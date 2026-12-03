@@ -5,36 +5,32 @@ each visitor's browser and connects directly to Bybit's public REST and WebSocke
 APIs. There is no backend, build step, database, API key or hosting secret to set
 up. Your computer can be switched off after publication.
 
-## 1. Commit the prepared files to CryptoAlgo
+## 1. Commit the scanner and its workflow
 
-The scanner stays in the existing **CryptoAlgo** repository. The deployment
-workflow is installed at
-[`CryptoAlgo/.github/workflows/deploy-bybit-pages.yml`](../.github/workflows/deploy-bybit-pages.yml),
-one directory above this project:
+This cloned repository contains the scanner at its root:
 
 ```text
-CryptoAlgo/
+Bybit/
   .github/workflows/deploy-bybit-pages.yml
-  Bybit/
-    .gitignore
-    dist/
-    package.json
-    ...test files and documentation
+  dist/
+    index.html
+    ...scanner modules and styles
+  package.json
+  ...test files and documentation
 ```
 
-Commit both the root workflow and the `Bybit/` project, including all `dist/`
-assets and test files. This directory is currently untracked, so committing only
-the workflow would leave the scanner missing from GitHub.
+Commit the application, tests and
+[deployment workflow](.github/workflows/deploy-bybit-pages.yml) together.
+The workflow tests the scanner and uploads only `dist/`, so the scanner's
+`index.html` is at the root of the published website.
 
-The workflow automatically finds `Bybit/`. GitHub only discovers workflows in the
-repository's root `.github/workflows/` directory; a workflow left only at
-`Bybit/.github/workflows/` will not run. A portable copy is kept
-[inside this project](.github/workflows/deploy-bybit-pages.yml). Edit the root
-workflow for this repository and keep the portable copy in sync.
+Keep this as the repository's only Pages deployment workflow. A second workflow
+that uploads the repository root can replace the tested site with a different
+layout and bypass the test job.
 
-This publishes the Bybit scanner as the repository's Pages website. If the
-repository already publishes another Pages website, use a separate repository
-for this scanner to keep both websites available.
+If you later move the project into a larger repository's `Bybit/` subdirectory,
+place the workflow in that repository's root `.github/workflows/`.
+The workflow supports either layout.
 
 ## 2. Enable GitHub Pages
 
@@ -50,7 +46,7 @@ for this scanner to keep both websites available.
 For an ordinary GitHub.com project repository, the address is:
 
 ```text
-https://YOUR-USERNAME.github.io/CryptoAlgo/
+https://YOUR-USERNAME.github.io/YOUR-REPOSITORY/
 ```
 
 Use your actual GitHub repository name if it differs from the local folder name,

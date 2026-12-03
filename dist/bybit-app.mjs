@@ -21,8 +21,8 @@ let market='spot', rows=[], watch=new Set(), selected=new Set(), running=false, 
 const settingsIds=['timeframe','universe','top','refresh','band','order','trades',...Object.keys(filters)];
 let streamRenderTimer=null;
 const stream=new MarketStream({changed:()=>{
-  if(running||streamRenderTimer!==null)return;
-  streamRenderTimer=setTimeout(()=>{streamRenderTimer=null;if(!running)render();},250);
+  if(streamRenderTimer!==null)return;
+  streamRenderTimer=setTimeout(()=>{streamRenderTimer=null;render();},250);
 }});
 function save(){try{localStorage.setItem(storageKey(market),JSON.stringify({values:Object.fromEntries(settingsIds.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value])),watch:[...watch],columns:[...selected]}));}catch{storageWarning='Local settings could not be saved.';}}
 function restore(){
@@ -40,7 +40,7 @@ function schedule(){clearTimeout(timer);if(!paused&&num($('refresh').value)>0)ti
 function stop(){paused=true;clearTimeout(timer);controller?.abort();stream.stop();monitored.clear();$('pause').textContent='Resume';render();}
 function updateStreams(){
   if(paused)return;
-  const shortlist=rows.filter(r=>watch.has(r.symbol)||r.eligible).sort((a,b)=>Number(watch.has(b.symbol))-Number(watch.has(a.symbol)));
+  const shortlist=rows.filter(r=>watch.has(r.symbol)||r.eligible).sort((a,b)=>Number(watch.has(b.symbol))-Number(watch.has(a.symbol))||(b.volume??-1)-(a.volume??-1)||a.symbol.localeCompare(b.symbol));
   monitored=new Set(shortlist.slice(0,50).map(r=>r.symbol));
   stream.start(market,[...monitored],$('trades').checked);
 }
@@ -87,12 +87,13 @@ async function scan(){
         const missing=['change1','change5','change15','rvol','rsi','macd','atr','vwap'].filter(key=>!Number.isFinite(row[key]));
         if(missing.length)warnings.push('Incomplete/zero-baseline history: '+missing.join(', '));
       }catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;failed++;warnings.push('Candles: '+e.message);}
-      const shortlisted=passes(row,f,false);
+      // When a book is requested, its spread is authoritative for this scan.
+      const shortlisted=passes(row,needBooks?{...f,maxSpread:null}:f,false);
       if(shortlisted||watch.has(p.symbol)){
-        if(needBooks)try{const b=await api.request('orderbook',{category,symbol:p.symbol,limit:'200'},signal);Object.assign(row,bookMetrics(b.result,band,order));}catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;warnings.push('Book: '+e.message);}
+        if(needBooks)try{row.spread=null;const b=await api.request('orderbook',{category,symbol:p.symbol,limit:'200'},signal);Object.assign(row,bookMetrics(b.result,band,order));}catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;warnings.push('Book: '+e.message);}
         if(category==='linear'){
           Object.assign(row,{funding:num(t.fundingRate)==null?null:Number(t.fundingRate)*100,fundingHours:num(p.fundingInterval)==null?null:Number(p.fundingInterval)/60,nextFunding:num(t.nextFundingTime)});
-          if(needOI)try{const oi=await api.request('open-interest',{category,symbol:p.symbol,intervalTime:'5min',endTime:String(cutoff),limit:'10'},signal);Object.assign(row,oiChanges(oi.result?.list||[],cutoff));}catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;warnings.push('OI: '+e.message);}
+          if(needOI&&(watch.has(p.symbol)||passes(row,f,false)))try{const oi=await api.request('open-interest',{category,symbol:p.symbol,intervalTime:'5min',endTime:String(cutoff),limit:'10'},signal);Object.assign(row,oiChanges(oi.result?.list||[],cutoff));}catch(e){if(signal.aborted||api.blockedUntil>Date.now()||e.rateLimited)throw e;warnings.push('OI: '+e.message);}
         }
       }
       row.eligible=passes(row,f);row.warning=warnings.join('; ');next.push(row);processed++;
@@ -133,6 +134,7 @@ function view(){
   });
 }
 function render(){
+  const snapshotAge=lastSuccess?Math.max(0,Date.now()-Math.min(lastSuccess,asOf,quoteTime??lastSuccess)):null;
   const cols=visible();
   $('head').innerHTML='<tr>'+cols.map(([key,label,tip])=>`<th title="${esc(tip)}"><button data-sort="${key}">${label}${sort===key?(direction===1?' ↑':' ↓'):''}</button></th>`).join('')+'<th>Watch</th><th>Chart</th></tr>';
   $('rows').innerHTML=view().map(r=>`<tr class="${watch.has(r.symbol)?'pinned':''}" title="${esc(r.warning||'')}">`+cols.map(([key])=>`<td>${display(r,key)}</td>`).join('')+`<td><button data-pin="${r.symbol}" aria-label="${watch.has(r.symbol)?'Unpin':'Pin'} ${r.symbol}">${watch.has(r.symbol)?'★':'☆'}</button></td><td><a href="${chart(r.symbol,market,scanFrame)}" target="_blank" rel="noopener">Chart ↗</a></td></tr>`).join('')||`<tr><td colspan="${cols.length+2}">No matching pairs. Scan the market or adjust filters for the next scan.</td></tr>`;
@@ -140,7 +142,7 @@ function render(){
   const staleStream=stream.socket?.readyState===1&&stream.lastMessageAt!=null&&Date.now()-stream.lastMessageAt>45000;
   const streamStatus=staleStream?'Stale stream · awaiting reconnection':stream.covered()?'Connected · full rolling 5m coverage':stream.status;
   $('streamStatus').textContent=`${streamStatus} · ${monitored.size} selected for monitoring (maximum 50, watched first) · ${$('trades').checked?'trade flow enabled':'trade flow disabled'} · rolling 5m windows`;
-  $('context').textContent=`Bybit.com · ${market==='spot'?'Spot USDT':'USDT perpetual'} · indicators ${scanFrame} · completed-candle cutoff ${asOf?new Date(asOf).toISOString():'awaiting scan'} · ticker snapshot ${quoteTime?new Date(quoteTime).toISOString():'unavailable'}. Settings apply on next scan. Monitoring runs only while this application is running.`;
+  $('context').textContent=`Bybit.com · ${market==='spot'?'Spot USDT':'USDT perpetual'} · indicators ${scanFrame} · completed-candle cutoff ${asOf?new Date(asOf).toISOString():'awaiting scan'} · ticker snapshot ${quoteTime?new Date(quoteTime).toISOString():'unavailable'}.${snapshotAge==null?'':` Displayed snapshot age ${Math.floor(snapshotAge/1000)}s${snapshotAge>120000?' · STALE DATA (>2m)':''}.`} Settings apply on next scan. Monitoring runs only while this application is running.`;
   $('errors').textContent=[storageWarning,...errors.slice(0,12),...(errors.length>12?[`${errors.length-12} additional pair errors; inspect row tooltips.`]:[])].filter(Boolean).join('\n');
 }
 $('controls').onsubmit=e=>{e.preventDefault();scan();};
@@ -162,4 +164,4 @@ $('export').onclick=()=>{
   const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`bybit-${market}-${Date.now()}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 window.addEventListener('pagehide',stop);
-restore();render();setInterval(()=>{if(!running)render();},5000);
+restore();render();setInterval(render,5000);
