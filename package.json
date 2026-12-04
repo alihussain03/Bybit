@@ -1,9 +1,9 @@
 {
   "name": "bybit-scanner-local",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
-  "description": "Bybit live scalping screener with cost-gated paper alerts and recorded outcomes",
+  "description": "Bybit live scalping signals with fresh market checks and signal history",
   "engines": {
     "node": ">=20"
   },

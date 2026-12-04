@@ -2,17 +2,18 @@
 
 Bybit spot/perpetual scanner using public market data. No API keys are required.
 
-The default **Scalping paper alerts** workflow is:
+The default **Scalping signals** workflow is:
 
-Liquid universe → live activity shortlist → explicit long/short setup → fresh spread/depth and cost checks → expiring alert → recorded paper outcome.
+Liquid universe → live activity shortlist → explicit long/short setup → fresh spread/depth checks → expiring signal → signal history.
 
-1. Choose Spot (long only) or USDT perpetuals (long/short).
-2. Enter your paper order size and your actual **taker fee per side, in percent**. Blank fees block alerts; do not enter zero unless your fee is zero.
-3. Review the configurable activity, setup and execution rules, then click **Scan market**.
-4. Allow 60 uninterrupted seconds for live activity coverage. Prices and best quotes update independently of candle requests.
-5. Review candidate reasons, unexpired alerts and recorded outcomes. Export CSV for analysis or JSON for the full assumptions and journal.
+1. Choose Spot (long only) or USDT perpetuals (long/short), review the rules and click **Scan market**.
+2. Allow 60 uninterrupted seconds for live activity coverage. Keep the scan running; clicking Scan market again restarts warmup.
+3. Check **Active signals** for direction, current entry estimate, stop, target, setup reason and expiry. A **RECHECKING** card is waiting for fresh validation and is not a current signal.
+4. Fees are optional. Under **Optional cost settings**, enter your actual taker fee per side, in percent, to include fees in cost and reward/risk checks. With a blank fee, signals clearly show **Fees unverified** and net cost/reward/risk remain unavailable. The reference size defaults to 100 USDT for depth estimates only.
+5. All monitored pairs remain visible during warmup and quiet markets. Table values refresh every 2 seconds and row positions stay stable; click **Rank by activity** to reorder them. Live screening and signal checks continue independently. Read the stage counts and row reasons to see why a pair is waiting.
+6. Review **Signal history** or export CSV/JSON. History records issued signals and their expiry or withdrawal; it does not create positions, simulate trades, calculate P&L or impose a holding timer.
 
-Alerts are paper simulations; no orders are placed. The initial 1m breakout / 5m EMA trend profile is an unvalidated screening heuristic. Entry estimates use fresh depth; exits use observed best quotes with fees and do not prove full-size fills. Gaps, pause, restart, reload and market changes interrupt open paper outcomes. Monitoring runs only while the page is open.
+No orders are placed. The 1m breakout / 5m EMA trend profile is an unvalidated screening heuristic. Entry and cost estimates use observed depth and do not guarantee fills. Signals are withdrawn when live conditions fail, monitoring has a gap, or the scan is paused, restarted, reloaded or switched to another market. Monitoring runs only while the page is open. Old paper records are left untouched in their separate browser storage and are not shown as signal history.
 
 Use **Workflow → Snapshot screener** for the previous indicator/filter table. See the [scalping flow and exact rules](SCANNER_REFERENCE.md#scalping-workflow).
 
@@ -42,7 +43,7 @@ The [scanner reference](SCANNER_REFERENCE.md) is the maintained guide:
 
 ## Verification
 
-Run `npm test` for the dependency-free Node regression suites, including live subscriptions, cache scale, setup/execution math, journal lifecycle and controller races. The existing GitHub Actions pipeline runs these tests before deployment.
+Run `npm test` for the dependency-free Node regression suites, including live subscriptions, cache scale, setup/depth/cost math, signal lifecycle and controller races. The existing GitHub Actions pipeline runs these tests before deployment.
 
 For the optional complete browser flow test, install Playwright locally (no runtime dependency):
 
@@ -52,4 +53,4 @@ npx playwright install chromium
 npm run test:scalp-browser
 ```
 
-The browser test uses mocked public market data. It verifies actual page startup, warmup, alerts, outcomes, export, persistence, mobile layout and the snapshot workflow. It is not evidence of trading profitability.
+The browser test uses mocked public market data. It verifies actual page startup, warmup, signals, withdrawal, export, persistence, mobile layout and the snapshot workflow. It is not evidence of trading profitability.

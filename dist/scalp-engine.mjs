@@ -1,17 +1,16 @@
 import { ema, atrPercent, lastCloseTime } from './core.mjs';
 
-export const SCALP_PROFILE = 'closed1m-breakout10-trend5m-paper-v1';
+export const SCALP_PROFILE = 'closed1m-breakout10-trend5m-signals-v1';
 export const DEFAULT_SCALP_CONFIG = Object.freeze({
   minRvol: 1.5, setupMaxAgeSec: 120, maxChaseAtr: .5,
   maxQuoteAgeMs: 5000, maxBookAgeMs: 5000, orderSizeUSDT: null, feePct: null,
-  maxSpreadPct: .1, maxSlippagePct: .1, maxCostPct: .35, minNetRR: 1.2, maxHoldSec: 300,
+  maxSpreadPct: .1, maxSlippagePct: .1, maxCostPct: .35, minNetRR: 1.2,
 });
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const positive = value => finite(value) && value > 0;
 const configOf = value => ({ ...DEFAULT_SCALP_CONFIG, ...value });
 const fail = reason => ({ ok: false, reason });
 const side = direction => direction === 'long' ? 1 : direction === 'short' ? -1 : 0;
-const active = record => record.status === 'open' || record.status === 'pending';
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 
 // An old gap can invalidate VWAP without invalidating a complete recent setup window.
@@ -35,35 +34,47 @@ function recent(candles, interval, asOf, minimum) {
   return result.length >= minimum ? result.reverse() : null;
 }
 
-export function proposeSetup({ symbol, market, one, five, asOf, config } = {}) {
+// Keep rejection reasons alongside the rule that rejected a setup so the UI
+// can explain an empty alert list without maintaining a second strategy.
+export function inspectSetup({ symbol, market, one, five, asOf, config } = {}) {
+  const wait = reason => ({setup:null, reason});
   const c = configOf(config);
   if (!/^[A-Z0-9]+USDT$/.test(symbol || '') || !['spot', 'linear'].includes(market) ||
-      !positive(c.minRvol) || !positive(c.setupMaxAgeSec) || !finite(c.maxChaseAtr) || c.maxChaseAtr < 0) return null;
+      !positive(c.minRvol) || !positive(c.setupMaxAgeSec) || !finite(c.maxChaseAtr) || c.maxChaseAtr < 0) return wait('Invalid market or setup rules.');
   const minute = recent(one, '1m', asOf, 21), trend = recent(five, '5m', asOf, 100);
-  if (!minute || !trend) return null;
+  if (!minute) return wait('Waiting for 21 consecutive completed 1m candles through the latest close.');
+  if (!trend) return wait('Waiting for 100 consecutive completed 5m candles through the latest close.');
   const bars = minute.slice(-100), latest = bars.at(-1), prior = bars.slice(-11, -1);
   const baseline = bars.slice(-21, -1).reduce((sum, bar) => sum + bar.volume, 0) / 20;
-  if (!(baseline > 0) || latest.volume / baseline < c.minRvol) return null;
+  if (!(baseline > 0)) return wait('The previous 20 completed 1m candles have no positive volume baseline.');
+  if (latest.volume / baseline < c.minRvol) return wait(`1m relative volume ${(latest.volume / baseline).toFixed(2)}× is below ${c.minRvol}×.`);
   const closes = trend.slice(-100).map(bar => bar.close);
   const fast = ema(closes, 9).at(-1), slow = ema(closes, 21).at(-1), trendClose = closes.at(-1);
   const upper = Math.max(...prior.map(bar => bar.high)), lower = Math.min(...prior.map(bar => bar.low));
   const direction = trendClose > fast && fast > slow && latest.close > upper ? 'long' :
     market === 'linear' && trendClose < fast && fast < slow && latest.close < lower ? 'short' : null;
-  if (!direction) return null;
+  if (!direction) {
+    if (trendClose > fast && fast > slow) return wait(`Bullish 5m trend; completed 1m close ${latest.close} must exceed the prior 10-bar high ${upper}.`);
+    if (trendClose < fast && fast < slow) return wait(market === 'spot' ? 'Bearish 5m trend; spot requires a bullish long setup.' : `Bearish 5m trend; completed 1m close ${latest.close} must break below the prior 10-bar low ${lower}.`);
+    return wait('5m close and EMA9/EMA21 are not aligned in a directional trend.');
+  }
   const sign = side(direction), trigger = direction === 'long' ? upper : lower;
   const stop = direction === 'long' ? Math.min(...bars.slice(-3).map(bar => bar.low)) : Math.max(...bars.slice(-3).map(bar => bar.high));
   const risk = sign * (trigger - stop), atr = atrPercent(bars) * latest.close / 100;
-  if (!positive(risk) || !positive(atr)) return null;
+  if (!positive(risk) || !positive(atr)) return wait('The breakout has no valid stop distance or positive ATR.');
   const target = trigger + sign * 2 * risk;
-  if (!positive(target)) return null;
-  return {
+  if (!positive(target)) return wait('The breakout produces an invalid target price.');
+  const setup = {
     id: `${SCALP_PROFILE}:${market}:${symbol}:${direction}:${latest.closeTime}`,
     profile: SCALP_PROFILE, symbol, market, direction, trigger, stop, target, atr,
     signalClose: latest.close, rvol: latest.volume / baseline, trendEma9: fast, trendEma21: slow,
     barCloseTime: latest.closeTime, createdAt: asOf, expiresAt: latest.closeTime + c.setupMaxAgeSec * 1000,
     reason: `${direction === 'long' ? 'Bullish' : 'Bearish'} 5m EMA9/21 trend; completed 1m close breaks the previous 10 bars with elevated volume.`,
   };
+  return {setup, reason:setup.reason};
 }
+
+export function proposeSetup(input) { return inspectSetup(input).setup; }
 
 function normalizedQuote(quote) {
   return {
@@ -100,18 +111,32 @@ function fillQuantity(levels, quantity) {
   return remaining <= quantity * 1e-12 ? { quantity, notional, price: notional / quantity } : null;
 }
 
+export function checkSignalQuote(setup, quote, now, config) {
+  const c = configOf(config), sign = side(setup?.direction), q = normalizedQuote(quote);
+  if (!setup || !sign || !positive(now) || ![setup.trigger,setup.stop,setup.target,setup.atr].every(positive) || now >= setup.expiresAt) return fail('Signal is unavailable or expired.');
+  if (q.market !== setup.market) return fail('Quote belongs to a different market.');
+  if (!quoteValid(q,now,c.maxQuoteAgeMs)) return fail('Fresh bid and ask required; quote is invalid, future-dated or stale.');
+  const mid = (q.ask+q.bid)/2;
+  if ((q.ask-q.bid)/mid*100 > c.maxSpreadPct) return fail('Spread exceeds the configured limit.');
+  if (sign*(mid-setup.target) >= 0) return fail('Target level reached; signal withdrawn, not a recorded trade outcome.');
+  if (sign*(mid-setup.trigger) < 0) return fail('Live quote has lost the breakout.');
+  if (sign*(mid-setup.trigger) > c.maxChaseAtr*setup.atr) return fail('Live quote is extended beyond the configured ATR chase limit.');
+  return {ok:true};
+}
+
 export function evaluateExecution(setup, { book, quote, now, config } = {}) {
   const c = configOf(config), sign = side(setup?.direction), q = normalizedQuote(quote);
   if (!setup || !sign || !positive(now) || !['spot', 'linear'].includes(setup.market) ||
       setup.market === 'spot' && sign < 0 || ![setup.trigger, setup.stop, setup.target, setup.atr].every(positive) ||
       !finite(setup.barCloseTime) || !finite(setup.expiresAt) || now < setup.barCloseTime || now >= setup.expiresAt) return fail('Setup is unavailable or expired.');
   if (sign * (setup.trigger - setup.stop) <= 0 || sign * (setup.target - setup.trigger) <= 0) return fail('Invalid setup levels.');
-  if (!positive(c.orderSizeUSDT)) return fail('Enter a positive paper order size in USDT.');
-  if (!finite(c.feePct) || c.feePct < 0 || c.feePct >= 100) return fail('Enter your per-side taker fee percentage explicitly.');
-  if (![c.maxQuoteAgeMs, c.maxBookAgeMs, c.minNetRR, c.maxHoldSec].every(positive) ||
+  if (!positive(c.orderSizeUSDT)) return fail('Enter a positive reference size for the depth estimate.');
+  const costsVerified = c.feePct != null;
+  if (costsVerified && (!finite(c.feePct) || c.feePct < 0 || c.feePct >= 100)) return fail('Invalid per-side taker fee percentage.');
+  if (![c.maxQuoteAgeMs, c.maxBookAgeMs, c.minNetRR].every(positive) ||
       ![c.maxSpreadPct, c.maxSlippagePct, c.maxCostPct, c.maxChaseAtr].every(value => finite(value) && value >= 0)) return fail('Invalid execution limits.');
-  if (q.market != null && q.market !== setup.market) return fail('Quote belongs to a different market.');
-  if (!quoteValid(q, now, c.maxQuoteAgeMs)) return fail('Fresh bid and ask required; quote is invalid, future-dated or stale.');
+  const liveCheck = checkSignalQuote(setup,quote,now,c);
+  if (!liveCheck.ok) return liveCheck;
   const bookTime = number(book?.ts);
   if (!finite(bookTime) || bookTime > now || now - bookTime > c.maxBookAgeMs) return fail('Fresh order book required.');
   const bids = bookLevels(book?.b, false), asks = bookLevels(book?.a, true);
@@ -123,7 +148,7 @@ export function evaluateExecution(setup, { book, quote, now, config } = {}) {
   if (sign * (quoteMid - setup.trigger) < 0 || sign * (quoteMid - setup.target) >= 0) return fail('Live quote has lost the breakout or already reached the target.');
   if (sign * (quoteMid - setup.trigger) > c.maxChaseAtr * setup.atr) return fail('Live quote is extended beyond the configured ATR chase limit.');
   const entry = fillBudget(sign > 0 ? asks : bids, c.orderSizeUSDT);
-  if (!entry) return fail('Insufficient entry book depth for the paper order.');
+  if (!entry) return fail('Insufficient entry book depth for the reference size.');
   const exit = fillQuantity(sign > 0 ? bids : asks, entry.quantity);
   if (!exit) return fail('Insufficient exit book depth for the same base quantity.');
   if (sign * (entry.price - setup.trigger) < 0 || sign * (entry.price - setup.target) >= 0) return fail('Price has lost the breakout or already reached the target.');
@@ -131,10 +156,12 @@ export function evaluateExecution(setup, { book, quote, now, config } = {}) {
   const entrySlippagePct = sign * (entry.price / mid - 1) * 100;
   const exitSlippagePct = sign * (1 - exit.price / mid) * 100;
   if (Math.max(entrySlippagePct, exitSlippagePct) > c.maxSlippagePct) return fail('Estimated slippage exceeds the configured per-side limit.');
-  const feeRate = c.feePct / 100;
+  // A blank fee never becomes a claimed zero-fee net result. Before-fee checks
+  // remain useful, while fee-dependent output fields explicitly stay null.
+  const feeRate = costsVerified ? c.feePct / 100 : 0;
   const roundTripCostUSDT = sign * (entry.notional - exit.notional) + (entry.notional + exit.notional) * feeRate;
   const costPct = roundTripCostUSDT / entry.notional * 100;
-  if (costPct > c.maxCostPct) return fail('Estimated round-trip cost exceeds the configured limit.');
+  if (costPct > c.maxCostPct) return fail(costsVerified ? 'Estimated round-trip cost exceeds the configured limit.' : 'Estimated spread/depth cost alone exceeds the configured round-trip limit.');
   // Project the same observed exit-side spread/depth discount at the setup levels.
   // Entry fill is already executable; do not add spread again.
   const targetFill = setup.target * (1 - sign * exitSlippagePct / 100);
@@ -142,157 +169,128 @@ export function evaluateExecution(setup, { book, quote, now, config } = {}) {
   const netRewardUSDT = sign * (targetFill - entry.price) * entry.quantity - (targetFill + entry.price) * entry.quantity * feeRate;
   const netRiskUSDT = sign * (entry.price - stopFill) * entry.quantity + (stopFill + entry.price) * entry.quantity * feeRate;
   const netRR = netRewardUSDT / netRiskUSDT;
-  if (!positive(netRewardUSDT) || !positive(netRiskUSDT) || !finite(netRR) || netRR < c.minNetRR) return fail('Estimated reward after costs does not meet the minimum net reward/risk.');
+  if (!positive(netRewardUSDT) || !positive(netRiskUSDT) || !finite(netRR) || netRR < c.minNetRR) return fail(costsVerified ? 'Estimated reward after costs does not meet the minimum net reward/risk.' : 'Estimated reward/risk before fees does not meet the configured minimum.');
   return {
-    ok: true, setupId: setup.id, reason: 'Fresh quotes and book pass the configured paper-execution limits.',
+    ok: true, setupId: setup.id, costsVerified,
+    reason: costsVerified ? 'Fresh quotes, depth and estimated costs pass the signal checks.' : 'Fresh quotes and depth pass; fees and net reward/risk are unverified.',
     entryPrice: entry.price, quantity: entry.quantity, entryNotional: entry.notional,
-    stop: setup.stop, target: setup.target, feePct: c.feePct, spreadPct, quoteSpreadPct,
-    entrySlippagePct, exitSlippagePct, roundTripCostUSDT, costPct, netRewardUSDT, netRiskUSDT, netRR,
+    stop: setup.stop, target: setup.target, feePct: costsVerified ? c.feePct : null, spreadPct, quoteSpreadPct,
+    entrySlippagePct, exitSlippagePct,
+    roundTripCostUSDT: costsVerified ? roundTripCostUSDT : null, costPct: costsVerified ? costPct : null,
+    netRewardUSDT: costsVerified ? netRewardUSDT : null, netRiskUSDT: costsVerified ? netRiskUSDT : null,
+    netRR: costsVerified ? netRR : null, rewardRiskBeforeFees: sign*(targetFill-entry.price)/(sign*(entry.price-stopFill)),
+    costExFeesPct: sign*(entry.notional-exit.notional)/entry.notional*100,
     projectedTargetFill: targetFill, projectedStopFill: stopFill, quoteTime: q.timestamp, bookTime,
     bid: q.bid, ask: q.ask, validatedAt: now,
   };
 }
 
-export class PaperJournal {
-  constructor({ storage = null, now = () => Date.now(), key = 'bybit-paper-scalps-v1' } = {}) {
-    this.storage = storage; this.now = now; this.key = key; this.records = [];
-    this.error = ''; this.storageError = ''; this.retention = { maxRecords: 1000, droppedCount: 0 };
+// Records issued signals only. There are no positions, fills, holding periods,
+// wins/losses or P&L. The separate key deliberately leaves old paper data intact.
+export class SignalJournal {
+  constructor({storage=null, now=()=>Date.now(), key='bybit-scalp-signals-v1'}={}) {
+    Object.assign(this,{storage,now,key});this.records=[];this.error='';this.storageError='';
+    this.retention={maxRecords:1000,droppedCount:0};
     try {
-      const raw = storage?.getItem(key);
-      if (raw) {
-        const saved = JSON.parse(raw);
-        if (saved?.version !== 1 || !Array.isArray(saved.records) || saved.records.some(record => !record || typeof record.id !== 'string')) throw Error('Invalid saved paper journal');
-        this.records = saved.records;
-        this.retention.droppedCount = Number.isInteger(saved.droppedCount) && saved.droppedCount > 0 ? saved.droppedCount : 0;
-        this.interrupt('Page reloaded; continuous quote coverage cannot be established.', now());
-        this._trim();
+      const raw=storage?.getItem(key);
+      if(raw){
+        const saved=JSON.parse(raw);
+        if(saved?.version!==1 || saved.mode!=='signals' || !Array.isArray(saved.records) || saved.records.some(r=>
+          !r || typeof r.id!=='string' || !['active','expired','withdrawn'].includes(r.status) ||
+          !['spot','linear'].includes(r.market) || !/^[A-Z0-9]+USDT$/.test(r.symbol||'') || !side(r.direction) ||
+          !positive(r.expiresAt) || !r.setup || !r.checks || !r.assumptions)) throw Error('Invalid saved signal history');
+        this.records=saved.records;
+        this.retention.droppedCount=Number.isSafeInteger(saved.droppedCount)&&saved.droppedCount>0?saved.droppedCount:0;
+        this.withdrawAll('Page reloaded; signal needs a new live setup.',now());this._trim();
       }
-    } catch (error) { this._error(error); }
-    if (!storage) this._error(Error('Paper journal persistence is unavailable.'));
+    } catch(error){this._error(error);}
+    if(!storage)this._error(Error('Persistence is unavailable.'));
   }
-  _error(error) { this.error = this.storageError = `Paper journal storage: ${error.message || error}`; }
-  _trim() {
-    while (this.records.length > this.retention.maxRecords) {
-      const index = this.records.findIndex(record => !active(record));
-      if (index < 0) break;
-      this.records.splice(index, 1); this.retention.droppedCount++;
+  _error(error){this.error=this.storageError='Signal history storage: '+(error.message||error);}
+  _trim(){
+    while(this.records.length>this.retention.maxRecords){
+      const index=this.records.findIndex(r=>r.status!=='active');if(index<0)break;
+      this.records.splice(index,1);this.retention.droppedCount++;
     }
   }
-  _save() {
-    this._trim();
-    if (!this.storage) return;
-    try {
-      this.storage.setItem(this.key, JSON.stringify({ version: 1, droppedCount: this.retention.droppedCount, records: this.records }));
-      this.error = this.storageError = '';
-    } catch (error) { this._error(error); }
+  _save(){
+    this._trim();if(!this.storage)return;
+    try{this.storage.setItem(this.key,JSON.stringify({version:1,mode:'signals',droppedCount:this.retention.droppedCount,records:this.records}));this.error=this.storageError='';}
+    catch(error){this._error(error);}
   }
-  track(setup, { now = this.now(), config } = {}) {
-    if (!setup?.id || !side(setup.direction) || !positive(now) || !finite(setup.expiresAt) || now >= setup.expiresAt) return fail('Setup is unavailable or expired.');
-    const existing = this.records.find(record => record.id === setup.id);
-    if (existing) return { ...fail('Setup already recorded.'), record: existing };
-    if (this.records.filter(active).length >= this.retention.maxRecords) return fail('Journal active-record retention limit reached.');
-    const record = {
-      id: setup.id, profile: setup.profile, symbol: setup.symbol, market: setup.market, direction: setup.direction,
-      setup: { ...setup }, status: 'pending', createdAt: now, expiresAt: setup.expiresAt, enteredAt: null,
-      closedAt: null, entryPrice: null, exitPrice: null, quantity: null, stop: setup.stop, target: setup.target,
-      feePct: null, netPnlUSDT: null, reason: 'Awaiting fresh quotes and order-book validation.',
-      assumptions: { ...configOf(config) },
-    };
-    this.records.push(record); this._save();
-    return { ok: true, reason: record.reason, record };
+  _valid(setup,checks,now,c){
+    return setup?.id && ['spot','linear'].includes(setup.market) && !(setup.market==='spot'&&setup.direction==='short') &&
+      /^[A-Z0-9]+USDT$/.test(setup.symbol||'') && side(setup.direction) && positive(now) &&
+      positive(setup.barCloseTime) && setup.barCloseTime<=now && positive(setup.expiresAt) && now<setup.expiresAt &&
+      checks?.ok && checks.setupId===setup.id && positive(checks.entryPrice) && positive(checks.quantity) &&
+      checks.stop===setup.stop && checks.target===setup.target &&
+      side(setup.direction)*(checks.entryPrice-setup.stop)>0 && side(setup.direction)*(setup.target-checks.entryPrice)>0 &&
+      [c.maxQuoteAgeMs,c.maxBookAgeMs].every(positive) &&
+      finite(checks.quoteTime) && checks.quoteTime<=now && now-checks.quoteTime<=c.maxQuoteAgeMs &&
+      finite(checks.bookTime) && checks.bookTime<=now && now-checks.bookTime<=c.maxBookAgeMs &&
+      checks.costsVerified===finite(c.feePct) &&
+      (checks.costsVerified ? finite(checks.costPct)&&positive(checks.netRR)&&checks.feePct===c.feePct : checks.netRR===null&&checks.costPct===null&&checks.feePct===null) &&
+      checkSignalQuote(setup,{bid:checks.bid,ask:checks.ask,timestamp:checks.quoteTime,market:setup.market},now,c).ok;
   }
-  open(setup, execution, { now = this.now(), config } = {}) {
-    const c = configOf(config);
-    if (!execution?.ok || !positive(execution.entryPrice) || !positive(execution.quantity) ||
-        !finite(execution.feePct) || execution.feePct < 0 || execution.feePct >= 100 ||
-        !positive(c.maxHoldSec) || !positive(c.maxQuoteAgeMs) || !positive(c.maxBookAgeMs) || !positive(now) ||
-        !finite(execution.quoteTime) || execution.quoteTime > now || now - execution.quoteTime > c.maxQuoteAgeMs ||
-        !finite(execution.bookTime) || execution.bookTime > now || now - execution.bookTime > c.maxBookAgeMs ||
-        !setup?.id || execution.setupId !== setup.id || now >= setup.expiresAt ||
-        ![execution.stop, execution.target].every(positive) ||
-        side(setup.direction) * (execution.entryPrice - execution.stop) <= 0 ||
-        side(setup.direction) * (execution.target - execution.entryPrice) <= 0) return fail('A current, valid execution estimate is required.');
-    let record = this.records.find(item => item.id === setup.id);
-    if (record && record.status !== 'pending') return { ...fail('Setup already entered or completed.'), record };
-    if (this.records.some(item => item.id !== setup.id && item.status === 'open' && item.symbol === setup.symbol && item.market === setup.market)) return fail('A paper position is already open for this market and symbol.');
-    if (!record) {
-      const tracked = this.track(setup, { now, config });
-      if (!tracked.ok) return tracked;
-      record = tracked.record;
-    }
-    if (record.setup?.barCloseTime !== setup.barCloseTime || record.setup?.market !== setup.market ||
-        record.setup?.symbol !== setup.symbol || record.setup?.direction !== setup.direction) return fail('Setup identity does not match the pending record.');
-    Object.assign(record, {
-      status: 'open', enteredAt: now, entryPrice: execution.entryPrice, quantity: execution.quantity,
-      feePct: execution.feePct, stop: execution.stop, target: execution.target,
-      execution: { ...execution }, assumptions: { ...c, feePct: execution.feePct },
-      exitModel: 'Observed best bid/ask estimate with both fees; exit depth impact and actual fills are unverified.',
-      holdUntil: now + c.maxHoldSec * 1000, lastObservedAt: now, lastQuoteTime: execution.quoteTime,
-      lastBid: execution.bid, lastAsk: execution.ask,
-      reason: 'Paper entry only; no order was sent.',
-    });
-    this._save(); return { ok: true, reason: record.reason, record };
+  publish(setup,checks,{now=this.now(),config}={}) {
+    const c=configOf(config);
+    if(!this._valid(setup,checks,now,c))return fail('A current, valid signal check is required.');
+    const existing=this.records.find(r=>r.id===setup.id);
+    if(existing)return {...fail('Signal already issued for this setup.'),record:existing};
+    if(this.records.filter(r=>r.status==='active').length>=this.retention.maxRecords)return fail('Signal retention limit reached.');
+    const previous=this.records.filter(r=>r.status==='active'&&r.symbol===setup.symbol&&r.market===setup.market);
+    if(previous.some(r=>r.setup.barCloseTime>=setup.barCloseTime))return fail('An equal or newer signal already exists.');
+    for(const r of previous)Object.assign(r,{status:'withdrawn',endedAt:now,reason:'Replaced by a newer signal.'});
+    const record={id:setup.id,profile:setup.profile,market:setup.market,symbol:setup.symbol,direction:setup.direction,
+      status:'active',issuedAt:now,expiresAt:setup.expiresAt,endedAt:null,entryPrice:checks.entryPrice,
+      trigger:setup.trigger,stop:setup.stop,target:setup.target,setup:{...setup},checks:{...checks},assumptions:{...c},
+      lastValidatedAt:now,lastObservedAt:now,lastQuoteTime:checks.quoteTime,reason:setup.reason};
+    this.records.push(record);this._save();return {ok:true,record,reason:'New signal issued.'};
   }
-  _unknown(record, reason, now) {
-    Object.assign(record, { status: record.status === 'pending' ? 'missed' : 'interrupted', closedAt: now,
-      exitPrice: null, netPnlUSDT: null, reason });
+  refresh(id,checks,{now=this.now()}={}) {
+    const record=this.records.find(r=>r.id===id);
+    if(!record || record.status!=='active')return fail('Signal is no longer active.');
+    if(now-record.lastObservedAt>record.assumptions.maxQuoteAgeMs){this.withdraw(id,'Quote monitoring gap; signal withdrawn.',now);return fail('Quote monitoring gap.');}
+    if(!this._valid(record.setup,checks,now,record.assumptions))return fail('Fresh signal checks are required.');
+    Object.assign(record,{checks:{...checks},recheckRequired:false,reason:record.setup.reason,lastValidatedAt:now,lastObservedAt:now,lastQuoteTime:Math.max(record.lastQuoteTime,checks.quoteTime)});
+    this._save();return {ok:true,record,reason:'Signal revalidated.'};
   }
-  _close(record, status, exitPrice, now) {
-    const grossPnlUSDT = side(record.direction) * (exitPrice - record.entryPrice) * record.quantity;
-    const feesUSDT = (record.entryPrice + exitPrice) * record.quantity * record.feePct / 100;
-    Object.assign(record, { status, closedAt: now, exitPrice, grossPnlUSDT, feesUSDT,
-      netPnlUSDT: grossPnlUSDT - feesUSDT,
-      reason: `${status} at observed ${record.direction === 'long' ? 'bid' : 'ask'}; quote-based paper result, not a confirmed execution.`,
-    });
+  withdraw(id,reason,now=this.now()) {
+    const r=this.records.find(r=>r.id===id);if(!r||r.status!=='active')return false;
+    Object.assign(r,{status:'withdrawn',endedAt:now,reason});this._save();return true;
   }
-  update(symbol, quote, now = this.now()) {
-    if (!positive(now)) return [];
-    const q = normalizedQuote(quote), changed = [];
-    const matches = this.records.filter(record => record.status === 'open' && record.symbol === symbol && (q.market == null || q.market === record.market));
-    if (q.market == null && new Set(matches.map(record => record.market)).size > 1) return [];
-    for (const record of matches) {
-      const maxAge = record.assumptions.maxQuoteAgeMs;
-      if (!quoteValid(q, now, maxAge) || now - record.lastObservedAt > maxAge || q.timestamp - record.lastQuoteTime > maxAge) {
-        this._unknown(record, 'Quote coverage interrupted; outcome is unknown.', now); changed.push(record); continue;
+  recheck(id,reason) {
+    const r=this.records.find(r=>r.id===id);if(!r||r.status!=='active')return;
+    r.recheckRequired=true;r.reason=reason;this._save();
+  }
+  withdrawAll(reason,now=this.now()) {
+    let changed=false;
+    for(const r of this.records)if(r.status==='active'){Object.assign(r,{status:'withdrawn',endedAt:now,reason});changed=true;}
+    if(changed)this._save();
+  }
+  update(symbol,quote,now=this.now()) {
+    for(const r of this.records.filter(r=>r.status==='active'&&r.symbol===symbol&&r.market===quote?.market)){
+      if(now>=r.expiresAt){this.expire(now);continue;}
+      const check=checkSignalQuote(r.setup,quote,now,r.assumptions),q=normalizedQuote(quote);
+      if(!check.ok || now-r.lastObservedAt>r.assumptions.maxQuoteAgeMs || q.timestamp-r.lastQuoteTime>r.assumptions.maxQuoteAgeMs){
+        this.withdraw(r.id,check.ok?'Quote monitoring gap; signal withdrawn.':check.reason,now);continue;
       }
-      if (q.timestamp < record.lastQuoteTime) continue;
-      record.lastObservedAt = now; record.lastQuoteTime = q.timestamp; record.lastBid = q.bid; record.lastAsk = q.ask;
-      const price = record.direction === 'long' ? q.bid : q.ask, sign = side(record.direction);
-      const status = sign * (price - record.stop) <= 0 ? 'stop' : sign * (price - record.target) >= 0 ? 'target' : now >= record.holdUntil ? 'timeout' : null;
-      if (status) { this._close(record, status, price, now); changed.push(record); }
+      if(q.timestamp<r.lastQuoteTime)continue;
+      r.lastObservedAt=now;r.lastQuoteTime=q.timestamp;
     }
-    if (changed.length) this._save();
-    return changed;
   }
-  expire(now = this.now()) {
-    if (!positive(now)) return [];
-    const changed = [];
-    for (const record of this.records.filter(active)) {
-      if (record.status === 'pending' && now >= record.expiresAt) {
-        this._unknown(record, 'Setup expired before paper entry.', now); changed.push(record);
-      } else if (record.status === 'open') {
-        const maxAge = record.assumptions.maxQuoteAgeMs;
-        if (now - record.lastObservedAt > maxAge || now - record.lastQuoteTime > maxAge) {
-          this._unknown(record, 'Quote coverage interrupted; outcome is unknown.', now); changed.push(record);
-        } else if (now >= record.holdUntil) {
-          const price = record.direction === 'long' ? record.lastBid : record.lastAsk;
-          if (positive(price)) this._close(record, 'timeout', price, now);
-          else this._unknown(record, 'No executable quote at the paper holding limit.', now);
-          changed.push(record);
-        }
-      }
+  expire(now=this.now()) {
+    let changed=false;
+    for(const r of this.records)if(r.status==='active'){
+      if(now>=r.expiresAt){Object.assign(r,{status:'expired',endedAt:now,reason:'Signal lifetime ended.'});changed=true;}
+      else if(now-r.lastObservedAt>r.assumptions.maxQuoteAgeMs){Object.assign(r,{status:'withdrawn',endedAt:now,reason:'Quote monitoring gap; signal withdrawn.'});changed=true;}
     }
-    if (changed.length) this._save();
-    return changed;
+    if(changed)this._save();
   }
-  interrupt(reason = 'Monitoring stopped; outcome is unknown.', now = this.now()) {
-    const changed = this.records.filter(active);
-    for (const record of changed) this._unknown(record, reason, now);
-    if (changed.length) this._save();
-    return changed;
+  current(record,now=this.now()) {
+    return record.status==='active' && !record.recheckRequired && now<record.expiresAt &&
+      [record.lastObservedAt,record.lastQuoteTime].every(t=>finite(t)&&t<=now&&now-t<=record.assumptions.maxQuoteAgeMs) &&
+      finite(record.checks.bookTime)&&record.checks.bookTime<=now&&now-record.checks.bookTime<=record.assumptions.maxBookAgeMs;
   }
-  exportJSON() {
-    return JSON.stringify({ version: 1, profile: SCALP_PROFILE, paperOnly: true,
-      retention: this.retention, exportedAt: this.now(), records: this.records }, null, 2);
-  }
+  exportJSON(){return JSON.stringify({version:1,mode:'signals',profile:SCALP_PROFILE,exportedAt:this.now(),retention:{...this.retention},records:this.records},null,2);}
 }

@@ -19,9 +19,9 @@ Open `http://127.0.0.1:8080`. For another port:
 node server.mjs --port 8081 --open
 ```
 
-The default page opens **Scalping paper alerts**. Choose the market, enter your actual per-side taker fee and paper order size, review the rules and click **Scan market**. Startup restores preferences but does not monitor automatically. Choose **Snapshot screener** for the earlier universe, indicators and optional bounds workflow.
+The default page opens **Scalping signals**. Choose the market, review the rules and click **Scan market**. Fee and reference-size inputs are under **Optional cost settings**; a blank fee does not block signals, but leaves net cost and net reward/risk unverified. Startup restores preferences but does not monitor automatically. Choose **Snapshot screener** for the earlier universe, indicators and optional bounds workflow.
 
-The scanner shortlists charts for review. It uses public market data, needs no API keys, and does not place orders or manage positions. Screening results are not guaranteed trade signals.
+The scanner issues rule-based scalping signals and shortlists charts for review. It uses public market data, needs no API keys, and does not place orders or manage positions. Signals are screening results, not a guarantee of a successful trade.
 
 ## Scalping workflow
 
@@ -29,15 +29,17 @@ This mode uses public data only and never submits orders. Its rules are editable
 
 ### Discovery and live activity
 
-Discovery refreshes instruments and rolling 24h turnover every 60 seconds. The default minimum turnover is 10,000,000 USDT. Up to Top N liquid markets are monitored, capped at 50. Open paper positions retain monitoring when rankings change. If discovery data becomes more than 120 seconds old, new paper entries are blocked.
+Discovery refreshes instruments and rolling 24h turnover every 60 seconds. The default minimum turnover is 10,000,000 USDT. Up to Top N liquid markets are monitored, capped at 50. A signal is withdrawn if its pair leaves this universe. If discovery data becomes more than 120 seconds old, new signals are blocked and active signals are withdrawn.
 
 The public socket subscribes to tickers, level-1 order-book snapshots and trades. Best quotes and prices have exchange timestamps and update independently of historical scans. Server time calibrates browser clock offset. Invalid data, disconnections, large clock corrections and delayed trade packets invalidate coverage. Subscription changes preserve coverage for unchanged pairs; new pairs need 60 seconds after acknowledgements. Missing acknowledgements time out and reconnect.
 
-Activity is the sum of observed trade price × base quantity over the rolling 60-second window. Observed movement is last/first observed trade price minus one, not an exact minute-candle return. Both require a complete window to qualify. Default thresholds are 25,000 USDT activity and 0.05% absolute observed movement. Rank is absolute movement × log10(1 + activity USDT), with a symbol tie-break. The top 10 qualifying pairs (configurable up to 20) receive setup-history checks approximately every 5 seconds after the preceding check finishes. Only those pairs load 1m and 5m histories; repeated same-cutoff checks reuse cached candles.
+The live-pair table refreshes its displayed values every 2 seconds. Existing rows keep their positions as activity scores change; **Rank by activity** explicitly reorders them with shortlisted pairs first, without restarting coverage. A new scan resets the display order, departed pairs disappear and new pairs append. Connection and membership changes appear immediately. Internal activity ranking, quote checks, signal expiry and withdrawal keep their original live cadence independently of this display limit.
+
+Activity is the sum of observed trade price × base quantity over the rolling 60-second window. Observed movement is last/first observed trade price minus one, not an exact minute-candle return. Both require a complete window to qualify. Default thresholds are 25,000 USDT activity and 0.05% absolute observed movement. Rank is absolute movement × log10(1 + activity USDT), with a symbol tie-break. The top 10 qualifying pairs (configurable up to 20) receive setup-history checks approximately every 5 seconds after the preceding check finishes. Only those pairs load 1m and 5m histories for new setups; repeated same-cutoff checks reuse cached candles. Existing signals keep their original setup levels and continue receiving depth checks even when they drop out of the top activity rank, provided they still meet activity and universe rules.
 
 ### Explicit setup profile
 
-Profile: **closed1m-breakout10-trend5m-paper-v1**.
+Profile: **closed1m-breakout10-trend5m-signals-v1**.
 
 - Use completed candles only: at least 21 consecutive 1m bars and 100 consecutive 5m bars ending at the current completed cutoff.
 - Latest completed 1m volume divided by mean volume of the prior 20 bars must reach the configured RVOL (default 1.5).
@@ -48,21 +50,27 @@ Profile: **closed1m-breakout10-trend5m-paper-v1**.
 
 These are breakout rules, not an integration of the older standalone 5m pullback profile. Historical gap handling uses the available contiguous recent suffix; full-session VWAP rules remain separate in snapshot mode.
 
-### Execution gates and fees
+### Signal checks and optional fees
 
-Paper order size defaults to 100 USDT as a test input, not a sizing recommendation. Fee is blank by default and **must be explicitly entered** as per-side taker percent. Explicit zero is accepted only as the user's zero-fee assumption. No account keys are requested.
+The reference size defaults to 100 USDT for a depth estimate, not a sizing recommendation or a simulated position. Fee is blank by default and optional. Enter an actual per-side taker percentage under **Optional cost settings** to include fees in the checks; explicit zero means a zero-fee assumption. No account keys are requested.
 
-At entry, both the live best quotes and a fresh 200-level REST book must be no more than 5 seconds old. The controller checks live activity again after the book request, and rejects expired setups, lost connections or stale universes. Limits default to 0.10% spread, 0.10% slippage per side, 0.35% estimated round-trip cost and 1.2 minimum estimated net reward/risk.
+Before a signal is issued or revalidated, both live best quotes and a fresh 200-level REST book must be no more than 5 seconds old. The controller checks activity again after the book request, and rejects expired setups, lost connections or stale universes. Limits default to 0.10% spread, 0.10% slippage per side, 0.35% estimated round-trip cost and 1.2 minimum reward/risk.
 
-The entry walks the asks for a long or bids for a short using the configured USDT amount. The exit-depth check walks the opposite side for **the same resulting base quantity**. Insufficient size on either side rejects entry. Slippage is measured against the book midpoint and already includes spread; spread is not charged twice. Round-trip cost adds both fee legs to the same-book estimated trading loss. Projected target/stop fills apply the observed exit-side discount/premium to the setup levels for a net reward/risk check. These estimates do not predict future liquidity or guarantee fills.
+The entry estimate walks the asks for a long or bids for a short using the reference USDT amount. The opposite-side depth check uses **the same resulting base quantity**. Insufficient size on either side rejects the signal. Slippage is measured against the book midpoint and already includes spread; spread is not charged twice. With a fee supplied, round-trip cost includes both fee legs. Projected target/stop prices apply the observed exit-side discount/premium to the setup levels for an estimated net reward/risk check. These estimates do not predict future liquidity or guarantee fills.
 
-### Expiring alerts and recorded outcomes
+With no fee supplied, the spread/depth cost alone must fit the cost limit and reward/risk before fees must meet the configured minimum. Signals explicitly say **Fees unverified**. Fee-dependent cost, reward, risk and net reward/risk fields stay null in exported data, rather than claiming zero fees. Supplying fees can therefore reject a signal that passed the before-fee checks.
 
-A proposed setup first creates a pending journal record. Rejected execution checks can retry until that setup expires. Successful checks open a paper position and display an entry alert until the setup's original expiry. Expiry removes the entry alert but does not close an already open paper position. Stable profile/market/symbol/direction/bar IDs prevent repeated entry to a retained setup; only one paper position per market and symbol may be open.
+### Expiring signals and signal history
 
-Paper positions close at an observed target, stop or holding timeout (default 300 seconds). Long exits use observed bid; short exits use observed ask. Net P&L subtracts entry and exit fees. Exit depth and actual fills are unverified: this is a quote-based paper estimate, not account P&L. A quote or observation gap over 5 seconds takes precedence over any apparent target/stop/timeout: the outcome becomes **interrupted**, with no invented exit or P&L. Pause, restart, market changes and reload also interrupt open positions. Pending setups that expire or are stopped become **missed**.
+A signal is issued only after setup and fresh-market checks pass. Failed checks remain visible as waiting reasons and may retry before setup expiry; they do not create history entries. Stable profile/market/symbol/direction/bar IDs prevent duplicate issuance of a retained setup. Only one signal per market and symbol may be active.
 
-The journal stores profile, setup/trigger/stop/target, market, timestamps, execution estimates, rule/fee assumptions and outcomes. Storage key: `bybit-scalp-journal-v1`. Settings keys: `bybit-scalp-settings-v1:spot` and `bybit-scalp-settings-v1:linear`. It retains at most 1,000 records, removing oldest terminal records first and displaying the removed count. The table shows the latest 50; CSV exports all retained rows, JSON includes full assumptions. Storage failures are shown. Records belong to this browser and origin; there is no cross-device cloud history. Export backups before clearing browser data.
+**Active signals** appear above the live-pair table. Each card shows long/short direction, current entry estimate, stop, target, trigger, spread, reward/risk, cost-verification status, setup reason, remaining lifetime and a chart link. The entry estimate updates after successful depth rechecks; the original entry estimate stays in history. Stop, target and original expiry stay fixed.
+
+A signal is **current** only while its quote and depth checks are fresh. When depth ages beyond 5 seconds or a refresh fails, its card becomes **RECHECKING**, labels the entry estimate as not current and waits for successful fresh checks. This does not reset expiry. Loss of the breakout, excess spread/chase, reaching the target level, failed depth/cost gates, lost activity/universe eligibility or a quote/monitoring gap withdraws the signal. Reaching the target is not recorded as a winning trade. Pause, restart, reload and market changes also withdraw signals. Once withdrawn or expired, that signal cannot reactivate; a later qualifying candle needs a new setup ID.
+
+**Signal history** records active, expired and withdrawn signals. There are no positions, simulated fills, holding timeouts, wins/losses or P&L. It stores the profile, setup levels, original entry estimate, timestamps, latest check estimates, rule/fee assumptions and withdrawal/expiry reason. Storage key: `bybit-scalp-signals-v1`. The old `bybit-scalp-journal-v1` paper history is neither read nor changed. Settings keys remain `bybit-scalp-settings-v1:spot` and `bybit-scalp-settings-v1:linear`.
+
+History retains at most 1,000 records, removing oldest terminal records first and displaying the removed count. The table shows the latest 50; CSV exports all retained rows and JSON includes full assumptions and checks. Storage failures are shown. Records belong to this browser and origin; there is no cross-device cloud history. Export backups before clearing browser data. Monitoring runs only while the page is open.
 
 The remaining calculation, watchlist and optional-details sections describe **Snapshot screener** unless stated otherwise.
 
@@ -316,7 +324,7 @@ Default columns: pair, ticker price, 1m%, 5m%, 15m%, RVOL, ATR%, spread%, VWAP d
 
 Click headings to sort. Pinned rows remain first and unavailable sort values remain last. Default sort is descending 24h turnover. Search, sorting and column visibility operate without issuing a scan. Filters and optional data-fetch requirements apply on the next scan; enabling a detail column may show unavailable until then.
 
-CSV follows visible rows, search, order and selected metric columns. It includes exchange, market, indicator timeframe, cutoff, ticker timestamp, pinned state and warnings. Numeric missing metrics are blank; structured depth/slippage fields use displayed availability or lower-bound labels. Snapshot scans are not journaled. Scalping setups and paper outcomes have the separate persistent journal described above.
+CSV follows visible rows, search, order and selected metric columns. It includes exchange, market, indicator timeframe, cutoff, ticker timestamp, pinned state and warnings. Numeric missing metrics are blank; structured depth/slippage fields use displayed availability or lower-bound labels. Snapshot scans are not journaled. Issued scalping signals have the separate persistent history described above.
 
 TradingView uses `BYBIT:SYMBOL` for spot and `BYBIT:SYMBOL.P` for perpetuals. Intervals match the selected timeframe, including `D` and `W`.
 
@@ -410,6 +418,8 @@ Limits include 200-level books, 50 streamed symbols, insufficient new-listing hi
 | Port in use | Choose another `--port`; preferences are scoped to that origin. |
 | Slow scan | Reduce top N, retain the warm cache and enable only needed details. |
 | No matches | Check bounds and coverage; unavailable data fails enabled bounds. Search can hide pins. |
+| Liquid pairs but zero scalping candidates | Read the connected → ready (60s) → turnover → movement → shortlist counts. All monitored pairs remain visible with a warmup countdown or rejection reason. Keep the scan running; restarting resets coverage. Default activity rules require 25,000 USDT observed turnover and 0.05% absolute movement in 60 seconds. |
+| Scalping candidates but zero signals | Read the row's setup or execution reason. The latest completed 1m candle must meet RVOL and breakout rules with an aligned 5m trend; spot is long only. Fresh quote/depth checks and sufficient reward/risk are also required. Fees are optional; a blank fee leaves net costs unverified. A quiet market may produce no qualifying signal. |
 | VWAP unavailable | Complete 1m UTC-session history and positive volume are required. |
 | OI unavailable | Select an OI column and scan; exact samples may not yet be published. |
 | Depth has a lower-bound prefix | The returned book does not cover the full configured band. |
@@ -421,12 +431,12 @@ Limits include 200-level books, 50 streamed symbols, insufficient new-listing hi
 ## Scalping implementation and validation (2026-12-04)
 
 - `dist/bybit-live.mjs`: exchange-timestamped prices/quotes, 60s activity, bounded per-event expiry and incremental subscriptions.
-- `dist/scalp-engine.mjs`: closed-candle setup rules, fee/depth/cost gates and persistent paper journal.
-- `dist/scalp-app.mjs`: liquid discovery, ranking, shortlisted history checks, alerts and journal UI.
+- `dist/scalp-engine.mjs`: closed-candle setup rules, optional fee/depth/cost gates and persistent signal history.
+- `dist/scalp-app.mjs`: liquid discovery, ranking, shortlisted candle checks, signal revalidation and history UI.
 - `bybit-history-tests.mjs`: 250-pair cache reuse, history gaps, budgets and cancellation.
 - `bybit-live-tests.mjs`, `bybit-stream-performance-tests.mjs`: snapshot/delta semantics, stale timestamps, acknowledgements, membership, rolling expiry and bounded work at 150,000 retained events.
-- `scalp-engine-tests.mjs`, `scalp-app-tests.mjs`: setup math, costs, freshness/depth failure, retries, deduplication, outcomes, expiry, interruptions, persistence and cancellation races.
+- `scalp-engine-tests.mjs`, `scalp-app-tests.mjs`: setup math, costs, freshness/depth failure, retries, deduplication, signal expiry/withdrawal, revalidation, persistence and cancellation races.
 - `bybit-app-failure-tests.mjs`: independent timeframe failures, total-failure retention and immediate manual resume.
-- `scalp-browser-tests.mjs`: actual Chrome page flow with mocked REST/WebSocket data, paper alerts/outcomes, JSON export, reload, mobile layout and snapshot mode. Optional Playwright install instructions are in README.
+- `scalp-browser-tests.mjs`: actual Chrome page flow with mocked REST/WebSocket data, signals with blank fees, target-level withdrawal without P&L, JSON export, reload, mobile layout and snapshot mode. Optional Playwright install instructions are in README.
 
-Deterministic tests and browser simulations verify behavior; no live profitability or uninterrupted real-market endurance result is claimed. Paper exit estimates omit future depth impact, queue priority and actual fill uncertainty.
+An 85-second public-feed check during the zero-candidate investigation monitored 26 spot and 50 perpetual pairs. All reached complete 60s coverage without activity resets; its final sample had 7 spot and 25 perpetual pairs passing the default activity gates, before the 10-pair shortlist cap. Live Chrome checks also retained complete coverage through the automatic universe refresh and displayed per-pair rejection reasons without page errors. These short samples validate the live subscription/activity path, not sustained uptime, entry frequency or profitability. Deterministic tests and browser simulations cover quiet-market visibility, filter counts, setup rejection reasons and the signal lifecycle. Entry and cost estimates omit future depth changes, queue priority and actual fill uncertainty.

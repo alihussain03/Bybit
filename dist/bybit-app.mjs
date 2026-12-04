@@ -170,7 +170,7 @@ function render(){
   $('context').textContent=`Bybit.com · ${market==='spot'?'Spot USDT':'USDT perpetual'} · indicators ${scanFrame} · completed-candle cutoff ${asOf?new Date(asOf).toISOString():'awaiting scan'} · ticker snapshot ${quoteTime?new Date(quoteTime).toISOString():'unavailable'}.${snapshotAge==null?'':` Displayed snapshot age ${Math.floor(snapshotAge/1000)}s${snapshotAge>120000?' · STALE DATA (>2m)':''}.`} Settings apply on next scan. Monitoring runs only while this application is running.`;
   $('errors').textContent=[storageWarning,...errors.slice(0,12),...(errors.length>12?[`${errors.length-12} additional pair errors; inspect row tooltips.`]:[])].filter(Boolean).join('\n');
   if(isScalping()){
-    $('status').textContent=running?'Starting scalping monitor…':scalp?.active?'Scalping monitor running · live quotes and expiring paper alerts':paused?'Paused':'Ready · press Scan market to begin';
+    $('status').textContent=running?'Starting scalping monitor…':scalp?.active?'Scalping monitor running · live quotes and expiring signals':paused?'Paused':'Ready · press Scan market to begin';
     $('context').textContent='Bybit.com · '+(market==='spot'?'Spot · long setups only':'USDT perpetuals · long and short setups')+' · maximum 50 live markets · universe refresh 60s · setup checks 5s · only while this page is open.';
   }
 }
