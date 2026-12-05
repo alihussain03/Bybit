@@ -4,3 +4,5 @@ body{background:#101412;color:#e8eee8}.bybit-page{max-width:1800px;margin:auto;p
 .scalp-live-table{max-height:520px}.scalp-live-table th{position:sticky;top:0;background:#19241c;z-index:1}.scalp-shortlisted{background:#253424}#scalpFunnel{line-height:1.8;overflow-wrap:anywhere}
 
 .signal-rechecking{border-color:#d2c898;background:#28261b}.scalp-alert a{color:#c6f183}
+
+.screen-status{white-space:normal;min-width:110px;max-width:280px;text-align:left}.excluded .screen-status{color:#f3b776}.filter-panel h2{font-size:18px;margin-top:28px}#screenContext{padding:14px 18px;border-left:2px solid #c6f183;background:#19201b;overflow-wrap:anywhere}@media(max-width:700px){.controls-grid>*{min-width:0}.status-line{overflow-wrap:anywhere}}

@@ -3,15 +3,15 @@
   "version": "5.0.0",
   "private": true,
   "type": "module",
-  "description": "Bybit live scalping signals with fresh market checks and signal history",
+  "description": "Bybit market-cap and liquidity scanner with a separate live-scalping workflow",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "start": "node server.mjs --open",
-    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-stream-tests.mjs && node bybit-app-tests.mjs && node bybit-filter-tests.mjs && node bybit-performance-tests.mjs && node bybit-history-tests.mjs && node bybit-live-tests.mjs && node bybit-stream-performance-tests.mjs && node scalp-engine-tests.mjs && node scalp-app-tests.mjs && node bybit-app-failure-tests.mjs",
-    "test:browser": "python bybit-browser-tests.py",
-    "test:bybit-browser": "python bybit-browser-tests.py",
+    "test": "node tests.mjs && node vwap-tests.mjs && node discovery-tests.mjs && node direction-tests.mjs && node structure-tests.mjs && node pullback-tests.mjs && node bybit-tests.mjs && node bybit-stream-tests.mjs && node bybit-app-tests.mjs && node bybit-filter-tests.mjs && node bybit-performance-tests.mjs && node bybit-history-tests.mjs && node bybit-live-tests.mjs && node bybit-stream-performance-tests.mjs && node scalp-engine-tests.mjs && node scalp-app-tests.mjs && node bybit-app-failure-tests.mjs && node market-cap-tests.mjs && node liquidity-tests.mjs",
+    "test:browser": "node bybit-browser-tests.mjs",
+    "test:bybit-browser": "node bybit-browser-tests.mjs",
     "test:scalp-browser": "node scalp-browser-tests.mjs"
   }
 }

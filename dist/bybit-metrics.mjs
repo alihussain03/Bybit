@@ -1,7 +1,8 @@
-import { macd, rsi, atrPercent, INTERVALS, BYBIT_INTERVALS, lastCloseTime, optionalRange } from './core.mjs';
+import { macd, rsi, atrPercent, INTERVALS, BYBIT_INTERVALS, lastCloseTime } from './core.mjs';
+export { passesScreen as passes } from './liquidity-screen.mjs';
 import { dailyVWAP } from './vwap.mjs';
 export const num = v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
-export const storageKey = market => `range-bybit-v2:${market}`;
+export const storageKey = market => `range-bybit-v3:${market}`;
 export function activeInstruments(list, market) {
   return list.filter(p => /^[A-Z0-9]+USDT$/.test(p.symbol) && p.status === 'Trading' && p.quoteCoin === 'USDT' && (market === 'spot' ? !p.contractType : market === 'linear' && p.settleCoin === 'USDT' && p.contractType === 'LinearPerpetual'));
 }
@@ -38,7 +39,8 @@ export function vwap(c, asOf) {
 }
 export function spread(bid,ask) { return bid>0 && ask>=bid ? (ask-bid)/((ask+bid)/2)*100 : null; }
 export function bookMetrics(book, band, order) {
-  const parse = levels => {const parsed=levels.map(([p,q])=>[num(p),num(q)]);if(parsed.some(([p,q])=>!(p>0)||!(q>0)))throw Error('Invalid order book levels');return parsed;};
+  if (!Number.isFinite(band) || band <= 0 || band > 50) throw Error('Invalid order book band');
+  const parse = levels => {const parsed=levels.map(([p,q])=>[num(p),num(q)]);if(parsed.some(([p,q])=>!(p>0)||!(q>0)) || new Set(parsed.map(([p])=>p)).size !== parsed.length)throw Error('Invalid or duplicate order book levels');return parsed;};
   const bids=parse(book.b||[]).sort((a,b)=>b[0]-a[0]), asks=parse(book.a||[]).sort((a,b)=>a[0]-b[0]);
   if (!bids.length || !asks.length || asks[0][0]<bids[0][0]) throw Error('Invalid order book');
   const mid=(bids[0][0]+asks[0][0])/2;
@@ -62,12 +64,6 @@ export function oiChanges(list, asOf) {
   const latest=points.get(cutoff);
   const change=n=>latest!=null && points.get(cutoff-n*60000)>0 ? (latest/points.get(cutoff-n*60000)-1)*100:null;
   return {oi:latest??null,oi5:change(5),oi15:change(15),oiTime:latest==null?null:cutoff};
-}
-export function passes(row, f, includeDepth=true) {
-  const ranges={change1:['min1','max1'],change5:['min5','max5'],change15:['min15','max15'],macd:['macdMin','macdMax'],rsi:['rsiMin','rsiMax'],atr:['atrMin','atrMax'],volume:['minVolume'],rvol:['minRvol'],spread:[null,'maxSpread']};
-  for(const [key,[lo,hi]] of Object.entries(ranges)) if(!optionalRange(row[key],lo?f[lo]:null,hi?f[hi]:null,true)) return false;
-  if(includeDepth && f.minDepth!=null && ![row.bidDepth,row.askDepth].every(d=>d && d.amount>=f.minDepth)) return false;
-  return true;
 }
 export function chart(symbol,market,timeframe) { return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent('BYBIT:'+symbol+(market==='linear'?'.P':''))}&interval=${BYBIT_INTERVALS[timeframe]}`; }
 export function flow(events) {

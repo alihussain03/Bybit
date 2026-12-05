@@ -1,6 +1,6 @@
 # Bybit scanner reference
 
-Current implementation reference, updated 2026-12-04. This document describes the Bybit scanner at `dist/index.html`. Update it when calculations or behavior change.
+Current implementation reference, updated 2026-12-05. This document describes the Bybit scanner at `dist/index.html`. Update it when calculations or behavior change.
 
 ## Start and use
 
@@ -19,9 +19,9 @@ Open `http://127.0.0.1:8080`. For another port:
 node server.mjs --port 8081 --open
 ```
 
-The default page opens **Scalping signals**. Choose the market, review the rules and click **Scan market**. Fee and reference-size inputs are under **Optional cost settings**; a blank fee does not block signals, but leaves net cost and net reward/risk unverified. Startup restores preferences but does not monitor automatically. Choose **Snapshot screener** for the earlier universe, indicators and optional bounds workflow.
+The default page opens **Liquidity & market cap**. Set the four required thresholds and click **Scan market**. The defaults are $250M circulating market cap, 10M USDT daily turnover, 0.15% maximum spread, and 100K USDT depth on each side within 0.5% of midpoint. Indicator filters have been removed; indicators remain display context. Choose **Scalping signals** for the separate existing signal strategy and history. Its discovery, activity, setup and execution rules remain separate from these snapshot thresholds. Startup never scans automatically.
 
-The scanner issues rule-based scalping signals and shortlists charts for review. It uses public market data, needs no API keys, and does not place orders or manage positions. Signals are screening results, not a guarantee of a successful trade.
+The scanner issues rule-based scalping signals and shortlists charts for review. It uses public Bybit data and CoinGecko circulating market caps, needs no API keys, and does not place orders or manage positions. Signals are screening results, not a guarantee of a successful trade.
 
 ## Scalping workflow
 
@@ -72,7 +72,7 @@ A signal is **current** only while its quote and depth checks are fresh. When de
 
 History retains at most 1,000 records, removing oldest terminal records first and displaying the removed count. The table shows the latest 50; CSV exports all retained rows and JSON includes full assumptions and checks. Storage failures are shown. Records belong to this browser and origin; there is no cross-device cloud history. Export backups before clearing browser data. Monitoring runs only while the page is open.
 
-The remaining calculation, watchlist and optional-details sections describe **Snapshot screener** unless stated otherwise.
+The remaining calculation, watchlist and optional-details sections describe **Liquidity & market cap** unless stated otherwise.
 
 ## Markets and API environment
 
@@ -95,24 +95,39 @@ Symbols must match the application's uppercase alphanumeric `...USDT` format. In
 
 ## Controls and defaults
 
-Saved settings override these defaults independently for each market.
+These controls apply to the default liquidity scanner. Saved settings override these defaults independently for each market; the separate scalping workflow retains its existing settings.
 
 | Control | Default | Behavior |
 | --- | --- | --- |
 | Market | Spot USDT | Switching cancels work, clears results and restores that market's preferences. |
 | Indicator timeframe | 5m | Available: 1m, 5m, 15m, 30m, 1h, 4h, 1d and 1w. |
-| Universe | Top N | Rank by rolling 24h USDT turnover before applying bounds. |
+| Universe | Top N | Apply market-cap, turnover and freshness checks, then rank by rolling 24h USDT turnover. Books are checked afterward. |
 | Top N | 50 | Integer from 1 to 5,000; all-eligible and watchlist-only modes are also available. |
 | Refresh | 60 seconds | 0 means manual; automatic intervals must be at least 5 seconds. |
 | Depth distance | 0.5% | Distance on each side of the order-book midpoint. |
 | Order estimate | Blank | A positive USDT amount enables slippage calculation. |
 | Executed trade flow | Off | Enables public trade subscriptions and rolling 5m imbalance. |
-| Numerical bounds | Blank | No restriction. |
+| Minimum market cap | $250,000,000 USD | Required circulating market cap; fully diluted valuation is never substituted. |
+| Minimum 24h turnover | 10,000,000 USDT | Required Bybit turnover for the selected pair and market. |
+| Maximum spread | 0.15% | Required; authoritative fresh book spread for the final check. |
+| Minimum depth each side | 100,000 USDT | Required observed bid depth and ask depth within the configured distance. |
 | Watchlist | Empty | Pin a result to save it for the selected market. |
 
-Top-N ranking requires complete 24h turnover data for the eligible catalogue; otherwise the scan reports unavailable ranking. Active watched pairs are added even outside top N. Unavailable/inactive watched symbols produce a notice.
+All four screening thresholds must be positive; the maximum spread cannot exceed 100%. Blank, zero, negative or invalid thresholds prevent a scan. Missing, stale or invalid required data excludes the pair. Indicators such as RSI, MACD, RVOL and returns have no screening bounds.
 
-Pinned pairs remain above other results even when they fail bounds. Pair search still applies to them. Watchlist-only mode scans eligible pinned symbols.
+Top N caps the number of pairs sent to book checks after preselection; it does not promise N final matches or backfill pairs rejected by book checks. Active watched pairs are added even outside top N. Unavailable/inactive watched symbols produce a notice.
+
+Pinned pairs remain above other results even when they fail a check, with **Excluded** and the reasons shown in the Screen column. Pinning never changes eligibility. Pair search still applies to pins. Watchlist-only mode scans active pinned symbols.
+
+### Market-cap identity and freshness
+
+The scanner loads CoinGecko's complete coin identity index, resolves Bybit base coins to provider IDs, then requests USD market data for those IDs. An explicit ID map resolves known symbol collisions; other symbols must have exactly one index match. Unknown or ambiguous identities are unavailable. Explicit multiplier-contract aliases apply only to the supported USDT perpetual contracts; the scanner does not guess by stripping digits. Perpetual instruments with a nonempty `symbolType` are excluded from crypto-cap matching: stock, ETF, commodity or unrecognized contract classifications must not inherit a same-symbol token's circulating cap.
+
+Each market response must match its resolved ID and symbol, provide positive circulating supply, price and market cap, and pass a price cross-check against the Bybit ticker (within 20%, accounting for supported contract multipliers). The scanner uses `market_cap`, never fully diluted valuation. These guards reduce symbol mistakes but cannot prove asset identity as strongly as verified contract-address mappings.
+
+CoinGecko's `last_updated` timestamp must be no more than 15 minutes old. Bybit ticker and book timestamps must be no more than 120 seconds old. Timestamps more than 60 seconds in the future are rejected. These checks use the captured Bybit server time plus monotonic elapsed time, so an inaccurate client wall clock does not reject fresh source data. Required timestamps and values are checked again when publishing the snapshot, so long scans may exclude rows that aged while other pairs loaded. Pass describes that published snapshot; the page separately flags aging results.
+
+The complete identity index is cached in memory for 24 hours and market records for five minutes. Cache reuse still rechecks source freshness and price consistency. Public CoinGecko requests are serialized with at least 2.1 seconds between starts, a 15-second timeout, and an HTTP 429 cooldown of at least one minute (or longer when `Retry-After` requires it). Transport/provider failures stop the scan and retain the previous snapshot; no fallback cap or test data is substituted.
 
 ## Time and data sources
 
@@ -124,17 +139,18 @@ Histories are deduplicated by opening timestamp and sorted oldest first. Require
 | --- | --- |
 | Displayed price | Ticker `lastPrice`; live-price snapshot captured by the scan. |
 | 24h USDT volume | Ticker `turnover24h`; rolling quote turnover, not base quantity. |
+| Circulating market cap USD | CoinGecko `market_cap`, with its `last_updated` timestamp and matched asset ID. |
 | 1m/5m/15m returns | Completed 1m closes at the common scan cutoff. |
 | MACD, RSI, ATR | Completed candles on the selected indicator timeframe. |
 | RVOL | Completed 5m base volumes. |
 | Daily VWAP | Complete UTC session of completed 1m candles. |
-| Spread | Ticker best quotes, replaced by book quotes when a book is requested. |
+| Spread | Ticker best quotes for preselection, replaced by required book quotes for final eligibility. |
 | Depth and slippage | Per-pair REST order-book snapshot. |
 | OI | Historical base-coin samples on exact 5m boundaries. |
 | Funding | Ticker rate/time and instrument interval metadata. |
 | Trade flow and liquidations | Rolling WebSocket windows using event timestamps and the local clock. |
 
-The page identifies Bybit.com, market, indicator timeframe, scan cutoff and ticker timestamp. Book and OI timestamps are optional columns. Sources are not an atomic snapshot: books arrive later than the initial ticker, and streams continue between scans. Keep the local clock accurate for rolling windows and age labels.
+The page identifies Bybit.com, market, indicator timeframe, scan cutoff and ticker timestamp. Market cap and Screen are always visible; cap source time/ID, book time and OI time are optional columns. Sources are not an atomic snapshot: books arrive later than the initial ticker, CoinGecko has its own update time, and streams continue between scans. REST screening freshness and snapshot age use exchange time and monotonic elapsed time. Optional stream rolling windows still depend on an accurate local wall clock.
 
 ## Calculations
 
@@ -219,7 +235,7 @@ Midpoint = (best ask + best bid) / 2
 Spread% = (best ask - best bid) / Midpoint * 100
 ```
 
-Bid must be positive and ask must be at least bid. Missing/invalid quotes produce unavailable, not zero. The maximum-spread filter uses book spread when a book is requested, otherwise ticker spread. When requesting a book, the earlier ticker spread does not exclude the pair before the book arrives; other bounds still apply. If the requested book fails, spread is unavailable and fails an enabled spread bound.
+Bid must be positive and ask must be at least bid. Missing/invalid quotes produce unavailable, not zero. Every candidate requires a fresh order book, and its spread is authoritative. Earlier ticker spread does not exclude a pair before the book arrives. Failed books cannot pass using older ticker quotes.
 
 ### Bid and ask depth
 
@@ -234,7 +250,7 @@ Ask depth USDT = sum(price * quantity) for asks at or below Ask boundary
 
 The request returns up to **200 levels per side**. If the returned book does not extend through the requested boundary, the amount is marked as a lower bound with a greater-than-or-equal prefix. Minimum depth requires **both** returned side amounts to meet the threshold; a lower bound is sufficient if it already meets that threshold.
 
-Books are fetched for watched pairs or pairs passing the non-liquidity filters (spread is evaluated after the book), only when a depth/slippage/book-time column is visible, minimum depth is specified, or a positive order estimate is entered. Hidden, unused depth metrics add no requests.
+Books are required for every cap/turnover-qualified candidate and watched pair, even when book columns are hidden. Both sides must meet the minimum observed depth.
 
 ### Estimated buy and sell slippage
 
@@ -303,45 +319,43 @@ Trade flow% = (Buy volume - Sell volume) / (Buy volume + Sell volume) * 100
 
 Values range from -100% to +100%. Zero total executed volume produces unavailable. This measures executed trades, not resting order-book imbalance. Trade IDs deduplicate repeated trade messages. A complete monitored window is required.
 
-## Filters, table and exports
+## Screening, table and exports
 
-All numerical **filter bounds** are optional. Blank removes a bound; zero is explicit. Bounds are inclusive in the current page, including MACD and RSI. Minimum cannot exceed maximum. Enabled bounds must pass together. Unavailable data fails a bound for that metric; without a bound it does not exclude a row.
+All four checks are required and inclusive. A pair qualifies only when its circulating market cap and turnover meet their minimums, its spread is at or below the maximum, and both observed book sides meet the depth minimum. Required values must be valid and fresh. Unknown, ambiguous or unavailable cap data excludes the pair. Missing candle indicators do not affect eligibility.
 
-| Metric | Bounds |
+| Metric | Required check |
 | --- | --- |
-| 1m, 5m and 15m returns | Separate minimum and maximum for each window |
-| MACD | Minimum and maximum, raw quote-price units |
-| RSI | Minimum and maximum within 0 to 100 |
-| ATR% | Minimum and maximum |
+| Circulating market cap USD | Minimum |
 | 24h USDT turnover | Minimum |
-| RVOL | Minimum |
 | Spread% | Maximum |
 | Depth USDT | Minimum on each side |
 
-Depth distance, top-N count and refresh interval are configuration parameters, not optional screening bounds. VWAP distance currently has no dedicated filter.
+Depth distance, top-N count and refresh interval are configuration parameters. Price returns, RSI, MACD, ATR, RVOL, VWAP, funding, OI and stream metrics are informational only. Removed indicator-filter fields in old saved preferences are ignored.
 
-Default columns: pair, ticker price, 1m%, 5m%, 15m%, RVOL, ATR%, spread%, VWAP distance%, RSI, MACD, 24h USDT volume, pin and chart. The column chooser adds signal/histogram, VWAP, depth, slippage, book time, trade flow and futures metrics. Header tooltips explain metrics.
+Default columns: pair, Screen, market cap USD, ticker price, 1m%, 5m%, 15m%, spread%, 24h USDT volume, bid depth, ask depth, pin and chart. Pair, Screen and market cap remain visible. The column chooser adds the other indicator, source, slippage, trade-flow and futures metrics. Header tooltips explain metrics.
 
-Click headings to sort. Pinned rows remain first and unavailable sort values remain last. Default sort is descending 24h turnover. Search, sorting and column visibility operate without issuing a scan. Filters and optional data-fetch requirements apply on the next scan; enabling a detail column may show unavailable until then.
+Click headings to sort. Pinned rows remain first and unavailable sort values remain last. Default sort is descending 24h turnover. Search, sorting and column visibility operate without issuing a scan. Thresholds and optional data-fetch requirements apply on the next scan; enabling a detail column may show unavailable until then. The page displays the thresholds used for the published snapshot.
 
-CSV follows visible rows, search, order and selected metric columns. It includes exchange, market, indicator timeframe, cutoff, ticker timestamp, pinned state and warnings. Numeric missing metrics are blank; structured depth/slippage fields use displayed availability or lower-bound labels. Snapshot scans are not journaled. Issued scalping signals have the separate persistent history described above.
+CSV follows visible rows, search, order and selected metric columns. It also preserves the screening result, threshold settings, market-cap source, source timestamp and matched asset ID even when optional source columns are hidden. Observed turnover, spread, both depth amounts, depth-completeness flags and book timestamp are always exported as screening evidence. It includes exchange, market, indicator timeframe, cutoff, ticker timestamp, pinned state and warnings. Numeric missing metrics are blank; structured depth/slippage fields use displayed availability or lower-bound labels. The app does not create a persistent scan-history journal.
 
 TradingView uses `BYBIT:SYMBOL` for spot and `BYBIT:SYMBOL.P` for perpetuals. Intervals match the selected timeframe, including `D` and `W`.
 
 ## Watchlists and saved settings
 
-Preferences, bounds, visible columns and watched symbols persist in browser local storage:
+Preferences, thresholds, visible columns and watched symbols persist in browser local storage:
 
 | Market | Storage key |
 | --- | --- |
-| Spot | `range-bybit-v2:spot` |
-| USDT perpetuals | `range-bybit-v2:linear` |
+| Spot | `range-bybit-v3:spot` |
+| USDT perpetuals | `range-bybit-v3:linear` |
 
-Markets do not share watchlists or filters. Storage belongs to the browser profile and HTTP origin: changing hostname or port changes the scope. Results, cached candles and stream events are not persisted. Storage failures are reported on the page.
+When v3 preferences do not exist, the corresponding v2 watchlist, columns and general settings are restored. All four screening thresholds reset to the new defaults; obsolete indicator-filter fields are ignored. Subsequent saves use v3. Invalid saved screening values also fall back to defaults.
+
+Markets do not share watchlists or thresholds. Storage belongs to the browser profile and HTTP origin: changing hostname or port changes the scope. Results, cached candles, cap caches and stream events are not persisted. Storage failures are reported on the page.
 
 ## Refresh and stream lifecycle
 
-A scan validates settings, captures Bybit time, discovers instruments, fetches tickers, selects the universe, calculates candle metrics and conditionally requests details. A completed snapshot is published after workers settle. The scan button is disabled while running, and overlapping scans are rejected.
+A scan validates required thresholds, captures Bybit time, discovers instruments and tickers, resolves circulating caps and selects top N after cap/turnover checks. Every candidate then receives authoritative book-spread and depth checks. Candle metrics are informational. Required freshness is rechecked before publishing. A completed snapshot is published after workers settle. The scan button is disabled while running, and overlapping scans are rejected.
 
 Automatic refresh waits the configured interval **after completion**, not on a fixed start-to-start schedule. Pause cancels requests, clears the next timer, closes streams and resets coverage. Resume or Scan market starts a new scan. Switching markets cancels work and resets coverage. Leaving the page stops monitoring.
 
@@ -351,9 +365,9 @@ One public socket monitors at most **50** shortlisted/watched symbols, watched f
 
 Topics are deduplicated and sent in batches of ten. Subscription changes use the existing connection. Every batch in a membership update must be acknowledged before newly monitored pairs start their five-minute warmup. Unchanged pairs retain their events and coverage throughout the update; removed pairs are discarded immediately. Rapid changes are reconciled to the latest selection after outstanding acknowledgements. Reconnects, gaps over 45 seconds and recognized incomplete events reset coverage. Heartbeats run every 20 seconds; silent sockets are closed and disconnected sockets retry after 3 seconds. Unknown symbols never receive fabricated zero counts. The same market and trade-flow option preserve a socket across shortlist changes. Market or trade-flow mode changes, disconnections and pauses still reset coverage. Reconnects subscribe to the latest selected symbols. Stream-driven table redraws are limited to once per 250ms and continue during REST scans. Periodic freshness checks also continue during scans, so disconnected or stale streams show unavailable values while scan progress and the preceding completed REST snapshot are preserved.
 
-Status reports processed/total coverage, candle failures, matches, elapsed time, last successful snapshot update and stream state. A successful snapshot may still have unavailable metrics: inspect warnings and row tooltips. Snapshots older than two minutes, measured from the oldest of completion/cutoff/ticker times, are marked stale. Stream silence over 45 seconds is marked stale separately. Displayed snapshot age and its stale warning remain visible during ongoing scans; the refresh interval is still a wait after scan completion, not a guarantee of quote freshness.
+Status reports processed/total coverage, candle failures, matches, elapsed time, last successful snapshot update and stream state. A successful snapshot may still have unavailable metrics: inspect warnings and row tooltips. Snapshot age uses exchange time plus monotonic elapsed time, starting with the oldest cutoff/ticker timestamp; over two minutes is marked stale. Stream silence over 45 seconds is marked stale separately. Displayed snapshot age and its stale warning remain visible during ongoing scans; the refresh interval is still a wait after scan completion, not a guarantee of quote freshness.
 
-Failure/cancellation retains the preceding snapshot. If every pair's candle request fails, no replacement is published. API failures are never replaced with fabricated or test data.
+Scan-wide failures and cancellation retain the preceding snapshot and its original thresholds. Individual candle-timeframe failures leave those indicators unavailable without discarding other histories. Even all-candle failure does not reject fresh cap/liquidity results. A failed book excludes the affected pair, with pins clearly labeled.
 
 ## Performance and API handling
 
@@ -363,7 +377,7 @@ Completed candles are cached by market, symbol and timeframe. The app declares i
 
 HTTP 429 and Bybit codes 10006/10429 receive up to three total attempts with exponential delays. HTTP 429 respects a numeric `Retry-After` when supplied. HTTP 403 starts a ten-minute request cooldown because it may indicate regional access or IP limiting. Exhausted rate limits stop the scan and cancel workers. No alternative host is silently substituted.
 
-Measured on 2026-11-24 with 10 spot pairs and default columns: cold scan **6.35s / 33 requests**; immediate same-cutoff repeat **2.32s / 3 requests**. These are observations, not promised durations. Larger universes, new candle boundaries, additional timeframes, detail columns and network conditions increase work.
+Historical measurement of the earlier scanner without market-cap checks, on 2026-11-24 with 10 spot pairs and default columns: cold scan **6.35s / 33 requests**; immediate same-cutoff repeat **2.32s / 3 requests**. These are observations, not promised durations. Larger universes, new candle boundaries, additional timeframes, detail columns and network conditions increase work.
 
 ## Validation and limitations
 
@@ -371,7 +385,7 @@ Measured on 2026-11-24 with 10 spot pairs and default columns: cold scan **6.35s
 npm test
 ```
 
-For browser checks, start the server, install Python Playwright and its Chromium browser if needed, then run:
+For browser checks, start the server and make the Node.js `playwright` package and a supported browser available, then run:
 
 ```sh
 npm run test:browser
@@ -380,14 +394,16 @@ npm run test:browser
 For another running port:
 
 ```sh
-python bybit-browser-tests.py --base-url http://127.0.0.1:8093
+node bybit-browser-tests.mjs --base-url http://127.0.0.1:8093
 ```
 
-Tests cover indicator references, completed candles, return windows, RVOL baseline exclusion, UTC VWAP, spread/depth/slippage, OI samples, nullable bounds, market isolation and chart intervals. Stream tests cover batch acknowledgements, trade deduplication, liquidation sides, warmup, gaps/staleness, reconnects and missing sizes, plus retained-pair coverage, rapid subscription changes and reconnect selection. Filter regressions cover authoritative book spread, book failure, missing ticker quotes and stable monitoring selection. Page regression tests cover disconnects, queued redraws, live updates and silent-stream expiry during pending scans, including preservation of scan progress and completed REST snapshots. Performance tests cover concurrency/pacing, cache equivalence, incremental updates, midnight reset, incomplete-history recovery and cancellation. Browser tests cover startup, market switching, persistence, detail loading, CSV, timeframes, refresh/pause and mobile layout. Fixtures remain test-only.
+The browser runner first imports installed Playwright, then supports `PLAYWRIGHT_MODULE_PATH` pointing to its module entry file. It can use a Chromium installation or Chrome; `--browser-channel chrome` explicitly selects Chrome. These are test dependencies only; running the scanner requires no npm runtime packages.
+
+Tests cover indicator references, completed candles, return windows, RVOL baseline exclusion, UTC VWAP, spread/depth/slippage, OI samples, required cap/liquidity thresholds, market isolation and chart intervals. Stream tests cover batch acknowledgements, trade deduplication, liquidation sides, warmup, gaps/staleness, reconnects and missing sizes, plus retained-pair coverage, rapid subscription changes and reconnect selection. Filter regressions cover authoritative book spread, book failure, missing ticker quotes and stable monitoring selection. Page regression tests cover disconnects, queued redraws, live updates and silent-stream expiry during pending scans, including preservation of scan progress and completed REST snapshots. Performance tests cover concurrency/pacing, cache equivalence, incremental updates, midnight reset, incomplete-history recovery and cancellation. Browser tests cover startup, market switching, persistence, detail loading, CSV, timeframes, refresh/pause and mobile layout. Market-cap tests cover conservative identities, source freshness, non-crypto contracts, cache/rate handling and outages. Browser checks also cover default workflow selection, cap-before-top-N, hidden-column mandatory books, excluded pins, CSV evidence, legacy settings, local-clock skew and cap-provider failures. Fixtures remain test-only.
 
 Live browser checks on 2026-11-24 succeeded for spot and perpetual scans, including candles, tickers, books, slippage inputs, OI and funding. Public trade and all-liquidation subscriptions were acknowledged. A full uninterrupted five-minute live window was **not** tested; its rules were tested deterministically. Endpoint access, catalogues and history availability can change.
 
-Limits include 200-level books, 50 streamed symbols, insufficient new-listing history, delayed OI publication, finite-history indicator seeds that may differ from chart platforms, and quotes aging during long scans. Metrics are screening context, not execution guarantees.
+Limits include external CoinGecko availability/rate limits, ambiguous assets excluded from cap matching, 200-level books, 50 streamed symbols, insufficient new-listing history, delayed OI publication, finite-history indicator seeds that may differ from chart platforms, and quotes aging during long scans. Metrics are screening context, not execution guarantees.
 
 ## Source map
 
@@ -395,6 +411,8 @@ Limits include 200-level books, 50 streamed symbols, insufficient new-listing hi
 | --- | --- |
 | `dist/index.html` | Main Bybit page and metric explanations |
 | `dist/bybit.css`, `dist/style.css` | Styling |
+| `dist/market-cap.mjs` | CoinGecko identity matching, circulating caps, cache and rate handling |
+| `dist/liquidity-screen.mjs` | Mandatory cap/liquidity thresholds and freshness |
 | `dist/bybit-app.mjs` | Preferences, workers, optional details, table, refresh and CSV |
 | `dist/bybit-api.mjs` | Requests, rate handling, discovery and candle cache |
 | `dist/bybit-metrics.mjs` | Returns, RVOL, liquidity, OI, filters, flow and chart links |
@@ -417,7 +435,7 @@ Limits include 200-level books, 50 streamed symbols, insufficient new-listing hi
 | Page fails through `file://` | Start the HTTP server; modules need a suitable origin. |
 | Port in use | Choose another `--port`; preferences are scoped to that origin. |
 | Slow scan | Reduce top N, retain the warm cache and enable only needed details. |
-| No matches | Check bounds and coverage; unavailable data fails enabled bounds. Search can hide pins. |
+| No matches | Check all four required thresholds and cap coverage; unknown/stale data cannot qualify. Search can hide pins. |
 | Liquid pairs but zero scalping candidates | Read the connected → ready (60s) → turnover → movement → shortlist counts. All monitored pairs remain visible with a warmup countdown or rejection reason. Keep the scan running; restarting resets coverage. Default activity rules require 25,000 USDT observed turnover and 0.05% absolute movement in 60 seconds. |
 | Scalping candidates but zero signals | Read the row's setup or execution reason. The latest completed 1m candle must meet RVOL and breakout rules with an aligned 5m trend; spot is long only. Fresh quote/depth checks and sufficient reward/risk are also required. Fees are optional; a blank fee leaves net costs unverified. A quiet market may produce no qualifying signal. |
 | VWAP unavailable | Complete 1m UTC-session history and positive volume are required. |

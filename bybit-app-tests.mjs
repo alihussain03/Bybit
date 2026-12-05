@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import * as screening from './dist/liquidity-screen.mjs';
+import { FixtureMarketCaps } from './test-market-caps.mjs';
 import * as metrics from './dist/bybit-metrics.mjs';
 
 // Exercise the actual page logic with a held REST request, deterministic timers,
@@ -30,10 +32,11 @@ async function checkDuringScan(disconnectBeforeScan) {
   class API {
     async request(path) {
       if (path === 'time') return heldTime || {result: {timeSecond: String(clock / 1000)}};
+      if(path==='orderbook')return {result:{b:[['122.99','10000']],a:[['123.01','10000']],ts:clock}};
       assert.equal(path, 'tickers');
       return {time: clock, result: {category: 'linear', list: [{
         symbol: 'BTCUSDT', lastPrice: ++tickerCalls === 1 ? '123' : '456',
-        turnover24h: '1000000', bid1Price: '122', ask1Price: '124',
+        turnover24h: '10000000', bid1Price: '122', ask1Price: '124',
       }]}};
     }
     async instruments() { return [{symbol: 'BTCUSDT', baseCoin: 'BTC'}]; }
@@ -59,10 +62,10 @@ async function checkDuringScan(disconnectBeforeScan) {
     disconnect() { this.socket = null; this.status = 'Disconnected · reconnecting'; this.changed(); }
   }
   const context = vm.createContext({
-    ...metrics, PublicAPI: API, MarketStream: Stream, Date: ClockDate,
+    ...metrics, ...screening, MarketCaps:FixtureMarketCaps, PublicAPI: API, MarketStream: Stream, Date: ClockDate,
     document: {getElementById: element},
     localStorage: {getItem: () => null, setItem() {}},
-    window: {addEventListener() {}}, performance, AbortController, DOMException,
+    window: {addEventListener() {}}, performance:{now:()=>clock}, AbortController, DOMException,
     setTimeout(callback, delay) { const id = ++timerId; timeouts.set(id, {callback, at: clock + delay}); return id; },
     clearTimeout(id) { timeouts.delete(id); }, setInterval(callback) { intervals.push(callback); },
   });

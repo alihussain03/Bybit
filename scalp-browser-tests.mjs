@@ -58,11 +58,23 @@ try {
         const t=last-i*step,close=step===60000?(i===0?100.1:100):100.19-i*.01;
         return [String(t),String(close),String(step===60000&&i===0?100.11:close+.05),String(step===60000&&i===0?100:close-.05),String(close),String(step===60000&&i===0?30:10),'1000'];
       });
-    }else if(u.pathname.endsWith('/orderbook'))Object.assign(result,{ts:now,b:[['100.05','100']],a:[['100.06','100']]});
+    }else if(u.pathname.endsWith('/orderbook')){
+      const quantity=await page.locator('#workflow').inputValue()==='snapshot'?'10000':'100';
+      Object.assign(result,{ts:now,b:[['100.05',quantity]],a:[['100.06',quantity]]});
+    }
     else throw Error('Unexpected API request '+u.pathname);
     await route.fulfill({json:{retCode:0,result,time:now}});
   });
+  await page.route('https://api.coingecko.com/**',async route=>{
+    const list=[{id:'bitcoin',symbol:'btc'},{id:'ethereum',symbol:'eth'}];
+    const now=await page.evaluate(()=>Date.now());
+    await route.fulfill({json:route.request().url().includes('/coins/list')?list:list.map(c=>({...c,current_price:100.06,circulating_supply:1e9,market_cap:1e11,last_updated:new Date(now).toISOString()}))});
+  });
   await page.goto('http://127.0.0.1:'+server.address().port);
+  await expect(page.locator('#workflow')).toHaveValue('snapshot');
+  await page.locator('#minMarketCap').fill('');
+  await page.locator('#workflow').selectOption('scalp');
+  await expect(page.locator('#minMarketCap')).toBeDisabled();
   await expect(page.locator('#scalpPanel')).toBeVisible();
   await expect(page.locator('#snapshotPanel')).toBeHidden();
   await expect(page.locator('#scalpRank')).toBeDisabled();
@@ -120,7 +132,7 @@ try {
   await page.locator('#scalpFee').fill('0.02');
   await page.locator('#scalpFee').dispatchEvent('change');
   await page.locator('#pause').click();await expect(page.locator('#status')).toContainText('Paused');
-  await page.reload();await expect(page.locator('#scalpJournalNote')).toContainText('2 locally retained signals');
+  await page.reload();await page.locator('#workflow').selectOption('scalp');await expect(page.locator('#scalpJournalNote')).toContainText('2 locally retained signals');
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.locator('body').evaluate(e=>e.scrollWidth<=390),'Mobile page must not overflow horizontally');
   await page.screenshot({path:process.env.BYBIT_SCREENSHOT_PATH||resolve('scalp-browser-preview.png'),fullPage:true});
@@ -130,7 +142,8 @@ try {
   await page.locator('#refresh').fill('0');await page.locator('#scan').click();
   for(let i=0;i<15;i++)await tick();
   await expect(page.locator('#status')).toContainText('Snapshot ready');
-  await expect(page.locator('#rows tr')).toHaveCount(3);
+  await expect(page.locator('#rows tr')).toHaveCount(2);
+  await expect(page.locator('#rows')).not.toContainText('ILLIQUIDUSDT');
   await page.locator('#market').selectOption('linear');
   await page.locator('#workflow').selectOption('scalp');
   await expect(page.locator('#scalpFee')).toHaveValue('');

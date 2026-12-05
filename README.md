@@ -1,8 +1,10 @@
 # Bybit scanner
 
-Bybit spot/perpetual scanner using public market data. No API keys are required.
+Bybit spot/perpetual scanner using public Bybit and CoinGecko data. No API keys are required.
 
-The default **Scalping signals** workflow is:
+The default **Liquidity & market cap** workflow uses four required, editable checks: **$250M circulating market cap**, **10M USDT 24h turnover**, **0.15% maximum spread**, and **100K USDT observed depth on each side within 0.5%**. Momentum, RSI, MACD, RVOL and other indicators do not decide eligibility. Missing, ambiguous or stale cap data excludes the asset; pinned failures show reasons. These checks cannot prevent sharp drops.
+
+The separate **Workflow → Scalping signals** mode retains its existing strategy and history:
 
 Liquid universe → live activity shortlist → explicit long/short setup → fresh spread/depth checks → expiring signal → signal history.
 
@@ -15,7 +17,7 @@ Liquid universe → live activity shortlist → explicit long/short setup → fr
 
 No orders are placed. The 1m breakout / 5m EMA trend profile is an unvalidated screening heuristic. Entry and cost estimates use observed depth and do not guarantee fills. Signals are withdrawn when live conditions fail, monitoring has a gap, or the scan is paused, restarted, reloaded or switched to another market. Monitoring runs only while the page is open. Old paper records are left untouched in their separate browser storage and are not shown as signal history.
 
-Use **Workflow → Snapshot screener** for the previous indicator/filter table. See the [scalping flow and exact rules](SCANNER_REFERENCE.md#scalping-workflow).
+Use **Workflow → Liquidity & market cap** for the default screening table. The cap/liquidity thresholds apply to this snapshot workflow; the scalping strategy keeps its separate rules. See the [scalping flow and exact rules](SCANNER_REFERENCE.md#scalping-workflow).
 
 **Publish online:** follow [Deploy with GitHub Pages](DEPLOYMENT.md). The supplied
 GitHub Actions workflow tests the scanner and publishes `dist/` over HTTPS after
